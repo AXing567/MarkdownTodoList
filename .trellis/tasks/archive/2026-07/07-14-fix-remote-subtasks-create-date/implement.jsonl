@@ -1,0 +1,12 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Todo creation and subtask form UI conventions"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Mutation responses and renderer source-of-truth behavior"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Cross-layer parentId and date contracts"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Remote hierarchy persistence and required tests"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "User-facing compatibility failures"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Client-server capability data flow"}
+{"file": "src/renderer/src/remoteTodoApi.ts", "reason": "Existing optimistic remote operation queue pattern"}
+{"file": "src/server/index.ts", "reason": "Existing sync API routing pattern"}
+{"file": "src/renderer/src/App.tsx", "reason": "Existing todo creation forms and mutation handling"}

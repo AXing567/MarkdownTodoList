@@ -1,0 +1,7 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Required frontend validation"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Required backend validation"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify cross-layer contracts and tests"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify hierarchy round trips"}
+{"file": "src/renderer/src/remoteTodoApi.test.ts", "reason": "Remote API regression test pattern"}

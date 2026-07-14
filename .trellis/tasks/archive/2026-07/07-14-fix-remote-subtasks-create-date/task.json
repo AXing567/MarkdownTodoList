@@ -1,0 +1,53 @@
+{
+  "id": "fix-remote-subtasks-create-date",
+  "name": "fix-remote-subtasks-create-date",
+  "title": "Fix remote subtasks and simplify todo creation date",
+  "description": "",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex-agent",
+  "assignee": "codex-agent",
+  "createdAt": "2026-07-14",
+  "completedAt": "2026-07-14",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "current_phase": 6,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "Implemented remote nested-todo capability negotiation and response validation, removed creation-time due-date inputs, preserved automatic createdAt and due-date editing, passed 50 tests plus lint/typecheck/build and live HTTP checks, and packaged matching v0.2.1 Windows portable and VPS artifacts. Deployed VPS from 0.1.0 to 0.2.1 with unchanged production data checksum, retained rollback backup /opt/markdown-todolist-sync.backup.20260714065929, and passed an isolated deployed-code child parentId/createdAt smoke test. Human portable-client verification passed on 2026-07-14.",
+  "meta": {}
+}
