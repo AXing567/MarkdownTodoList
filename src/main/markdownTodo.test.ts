@@ -8,6 +8,8 @@ import {
   deleteTodoFromFile,
   parseMarkdown,
   reorderTodoInFile,
+  readTodoReviews,
+  saveTodoReviewToFile,
   setTodoCompletedInFile,
   updateTodoTextInFile
 } from "./markdownTodo";
@@ -20,6 +22,38 @@ afterEach(async () => {
 });
 
 describe("markdownTodo", () => {
+  it("persists review records without losing them during todo mutations", async () => {
+    const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
+    const review = {
+      id: "review-1",
+      startDate: "2026-07-01",
+      endDate: "2026-07-13",
+      content: "Review result",
+      prompt: "Custom prompt",
+      createdAt: "2026-07-13T08:00:00.000Z"
+    };
+
+    await saveTodoReviewToFile(filePath, review);
+    const todos = await addTodoToFile(filePath, "P2", "Keep reviews");
+
+    await expect(readTodoReviews(filePath)).resolves.toEqual([review]);
+    await expect(readFile(filePath, "utf8")).resolves.toContain("<!-- todo-review:");
+    expect(todos).toEqual([expect.objectContaining({ priority: "P2", text: "Keep reviews" })]);
+  });
+
+  it("adds and cascades deletion for child todos", async () => {
+    const filePath = await createTempTodoFile("# P0\n- [ ] Parent\n\n# P1\n\n# P2\n");
+    const [parent] = parseMarkdown(await readFile(filePath, "utf8"));
+    if (!parent) throw new Error("Expected parent todo");
+
+    const todos = await addTodoToFile(filePath, "P0", "Child", {}, parent.id);
+    expect(todos[1]).toEqual(expect.objectContaining({ parentId: todos[0]?.id, text: "Child" }));
+    await expect(readFile(filePath, "utf8")).resolves.toContain("  - [ ] Child");
+
+    await deleteTodoFromFile(filePath, todos[0]!.id);
+    expect(parseMarkdown(await readFile(filePath, "utf8"))).toEqual([]);
+  });
+
   it("creates the required priority sections", () => {
     expect(createEmptyMarkdown()).toBe("# P0\n\n# P1\n\n# P2\n");
   });
@@ -66,6 +100,26 @@ describe("markdownTodo", () => {
     );
   });
 
+  it("adds todos with date metadata comments", async () => {
+    const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
+
+    const todos = await addTodoToFile(filePath, "P1", "Ship date records", {
+      createdAt: "2026-07-13T08:00:00.000Z",
+      dueDate: "2026-07-14"
+    });
+
+    await expect(readFile(filePath, "utf8")).resolves.toBe(
+      "# P0\n\n# P1\n- [ ] Ship date records\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z","dueDate":"2026-07-14"} -->\n\n# P2\n'
+    );
+    expect(todos[0]).toEqual(
+      expect.objectContaining({
+        createdAt: "2026-07-13T08:00:00.000Z",
+        dueDate: "2026-07-14"
+      })
+    );
+  });
+
   it("toggles the matching todo while leaving other lines unchanged", async () => {
     const filePath = await createTempTodoFile("# P0\n- [ ] 吃早餐\n\n# P1\n- [ ] 吃早餐\n");
     const [firstTodo] = parseMarkdown(await readFile(filePath, "utf8"));
@@ -96,6 +150,32 @@ describe("markdownTodo", () => {
     );
   });
 
+  it("updates completion metadata when toggling todos", async () => {
+    const filePath = await createTempTodoFile(
+      "# P0\n- [ ] Ship date records\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z","dueDate":"2026-07-14"} -->\n'
+    );
+    const [todo] = parseMarkdown(await readFile(filePath, "utf8"));
+
+    if (!todo) {
+      throw new Error("Expected test todo to exist");
+    }
+
+    await setTodoCompletedInFile(filePath, todo.id, true, "2026-07-13T09:00:00.000Z");
+
+    await expect(readFile(filePath, "utf8")).resolves.toBe(
+      "# P0\n- [x] Ship date records\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z","dueDate":"2026-07-14","completedAt":"2026-07-13T09:00:00.000Z"} -->\n'
+    );
+
+    await setTodoCompletedInFile(filePath, todo.id, false, null);
+
+    await expect(readFile(filePath, "utf8")).resolves.toBe(
+      "# P0\n- [ ] Ship date records\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z","dueDate":"2026-07-14"} -->\n'
+    );
+  });
+
   it("updates todo text while preserving completion state", async () => {
     const filePath = await createTempTodoFile("# P0\n- [x] 旧内容\n");
     const [todo] = parseMarkdown(await readFile(filePath, "utf8"));
@@ -121,6 +201,25 @@ describe("markdownTodo", () => {
 
     await expect(readFile(filePath, "utf8")).resolves.toBe(
       "# P0\n- [x] 新第一行\n  新第二行\n  新第三行\n\n# P1\n"
+    );
+  });
+
+  it("updates todo text while preserving date metadata", async () => {
+    const filePath = await createTempTodoFile(
+      "# P0\n- [ ] Old text\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z","dueDate":"2026-07-14"} -->\n'
+    );
+    const [todo] = parseMarkdown(await readFile(filePath, "utf8"));
+
+    if (!todo) {
+      throw new Error("Expected test todo to exist");
+    }
+
+    await updateTodoTextInFile(filePath, todo.id, "New text");
+
+    await expect(readFile(filePath, "utf8")).resolves.toBe(
+      "# P0\n- [ ] New text\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z","dueDate":"2026-07-14"} -->\n'
     );
   });
 
@@ -158,6 +257,24 @@ describe("markdownTodo", () => {
     );
   });
 
+  it("deletes todo date metadata with the matching todo", async () => {
+    const filePath = await createTempTodoFile(
+      "# P0\n- [ ] Keep\n- [ ] Delete\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z"} -->\n- [ ] Keep too\n'
+    );
+    const [, todo] = parseMarkdown(await readFile(filePath, "utf8"));
+
+    if (!todo) {
+      throw new Error("Expected test todo to exist");
+    }
+
+    await deleteTodoFromFile(filePath, todo.id);
+
+    await expect(readFile(filePath, "utf8")).resolves.toBe(
+      "# P0\n- [ ] Keep\n- [ ] Keep too\n"
+    );
+  });
+
   it("reorders todos within the same priority section", async () => {
     const filePath = await createTempTodoFile(
       "# P0\n- [ ] 第一项\n- [x] 第二项\n  第二项续行\n- [ ] 第三项\n\n# P1\n- [ ] 其他项\n"
@@ -172,6 +289,25 @@ describe("markdownTodo", () => {
 
     await expect(readFile(filePath, "utf8")).resolves.toBe(
       "# P0\n- [ ] 第三项\n- [ ] 第一项\n- [x] 第二项\n  第二项续行\n\n# P1\n- [ ] 其他项\n"
+    );
+  });
+
+  it("reorders todos with date metadata as one block", async () => {
+    const filePath = await createTempTodoFile(
+      "# P0\n- [ ] First\n- [ ] Second\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z"} -->\n- [ ] Third\n'
+    );
+    const [firstTodo, secondTodo] = parseMarkdown(await readFile(filePath, "utf8"));
+
+    if (!firstTodo || !secondTodo) {
+      throw new Error("Expected test todos to exist");
+    }
+
+    await reorderTodoInFile(filePath, secondTodo.id, firstTodo.id);
+
+    await expect(readFile(filePath, "utf8")).resolves.toBe(
+      "# P0\n- [ ] Second\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z"} -->\n- [ ] First\n- [ ] Third\n'
     );
   });
 

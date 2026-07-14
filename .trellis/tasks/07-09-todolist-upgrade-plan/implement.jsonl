@@ -1,0 +1,9 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Sync server persistence and JSON snapshot behavior"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Expected sync errors and user-facing failures"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Backend tests and quality checks"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Remote client state and mutation flow"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Remote TodoApi method ownership and hidden failures"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer sync operation contract"}

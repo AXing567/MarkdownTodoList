@@ -1,4 +1,5 @@
 import {
+  CalendarDays,
   Check,
   Clipboard,
   Circle,
@@ -8,13 +9,16 @@ import {
   FilePlus,
   FolderOpen,
   HardDrive,
+  History,
   Loader2,
+  ListPlus,
   LogOut,
   MapPin,
   Plus,
   RefreshCw,
   Server,
   Settings,
+  Sparkles,
   Trash2,
   Undo2,
   Upload,
@@ -45,6 +49,15 @@ import {
   saveRemoteConfig
 } from "./todoApiProvider";
 import { RemoteTodoApi } from "./remoteTodoApi";
+import { defaultAiReviewPrompt, generateAiReview } from "./aiReview";
+import {
+  createLocalReview,
+  createTodoReviewSummary,
+  filterTodoHierarchy,
+  formatTodoDate,
+  getTodayDateKey,
+  type TodoDateFilter
+} from "./dateReview";
 
 type StatusState = {
   kind: "idle" | "loading" | "error";
@@ -53,9 +66,18 @@ type StatusState = {
 
 type DraftByPriority = Record<Priority, string>;
 
+type DateDraftByPriority = Record<Priority, string>;
+
 type EditingTodoState = {
   todoId: string;
   text: string;
+  dueDate: string;
+};
+
+type SubtaskDraftState = {
+  parentId: string;
+  text: string;
+  dueDate: string;
 };
 
 type TodoContextMenuState = {
@@ -108,6 +130,14 @@ const emptyDrafts: DraftByPriority = {
   P2: ""
 };
 
+const emptyDateDrafts: DateDraftByPriority = {
+  P0: "",
+  P1: "",
+  P2: ""
+};
+
+const aiSettingsStorageKey = "markdown-todolist.ai-settings.v1";
+
 const priorityMeta: Record<Priority, { label: string; description: string }> = {
   P0: { label: "P0", description: "马上处理" },
   P1: { label: "P1", description: "近期推进" },
@@ -127,13 +157,28 @@ export function App(): ReactElement {
   const [activeList, setActiveList] = useState<TodoListDocument | null>(null);
   const [newListName, setNewListName] = useState("");
   const [drafts, setDrafts] = useState<DraftByPriority>(emptyDrafts);
+  const [draftDueDates, setDraftDueDates] = useState<DateDraftByPriority>(emptyDateDrafts);
   const [editingTodo, setEditingTodo] = useState<EditingTodoState | null>(null);
+  const [subtaskDraft, setSubtaskDraft] = useState<SubtaskDraftState | null>(null);
   const [todoContextMenu, setTodoContextMenu] = useState<TodoContextMenuState | null>(null);
   const [draggingTodo, setDraggingTodo] = useState<DraggingTodoState | null>(null);
   const [dragOverTodoId, setDragOverTodoId] = useState<string | null>(null);
   const [isCreateSheetOpen, setIsCreateSheetOpen] = useState(false);
   const [isSettingsSheetOpen, setIsSettingsSheetOpen] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [dateFilter, setDateFilter] = useState<TodoDateFilter>("all");
+  const [customFilterStart, setCustomFilterStart] = useState(() => getTodayDateKey());
+  const [customFilterEnd, setCustomFilterEnd] = useState(() => getTodayDateKey());
+  const [workspaceView, setWorkspaceView] = useState<"todos" | "review">("todos");
+  const [reviewStart, setReviewStart] = useState(() => getTodayDateKey());
+  const [reviewEnd, setReviewEnd] = useState(() => getTodayDateKey());
+  const [aiEndpoint, setAiEndpoint] = useState(() => readAiSettings().endpoint);
+  const [aiModel, setAiModel] = useState(() => readAiSettings().model);
+  const [aiPrompt, setAiPrompt] = useState(() => readAiSettings().prompt);
+  const [aiApiKey, setAiApiKey] = useState("");
+  const [aiReview, setAiReview] = useState("");
+  const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
+  const [isAiReviewLoading, setIsAiReviewLoading] = useState(false);
   const [status, setStatus] = useState<StatusState>({
     kind: "loading",
     message: "正在载入"
@@ -196,6 +241,12 @@ export function App(): ReactElement {
 
     return unsubscribe;
   }, [todoApi]);
+
+  useEffect(() => {
+    const latestReview = activeList?.reviews?.[0];
+    setAiReview(latestReview?.content ?? "");
+    setSelectedReviewId(latestReview?.id ?? null);
+  }, [activeList?.id]);
 
   useEffect(() => {
     if (!todoContextMenu) {
@@ -274,25 +325,35 @@ export function App(): ReactElement {
 
   const visibleTodosByPriority = useMemo(() => {
     const grouped = new Map<Priority, TodoItem[]>();
-    for (const priority of PRIORITIES) {
-      grouped.set(priority, []);
-    }
-
-    const activeListId = activeList?.id;
-
-    for (const todo of activeList?.todos ?? []) {
-      const isCompletionEffectVisible = activeListId
-        ? completionEffectKeys.has(createTodoEffectKey(activeListId, todo.id))
-        : false;
-
-      if (!showCompleted && todo.completed && !isCompletionEffectVisible) {
-        continue;
+    const completionEffectIds = new Set<string>();
+    if (activeList) {
+      for (const todo of activeList.todos) {
+        if (completionEffectKeys.has(createTodoEffectKey(activeList.id, todo.id))) {
+          completionEffectIds.add(todo.id);
+        }
       }
-      grouped.get(todo.priority)?.push(todo);
+    }
+    for (const priority of PRIORITIES) {
+      grouped.set(
+        priority,
+        filterTodoHierarchy(
+          (activeList?.todos ?? []).filter((todo) => todo.priority === priority),
+          dateFilter,
+          showCompleted,
+          completionEffectIds,
+          { start: customFilterStart, end: customFilterEnd }
+        )
+      );
     }
 
     return grouped;
-  }, [activeList, completionEffectKeys, showCompleted]);
+  }, [activeList, completionEffectKeys, customFilterEnd, customFilterStart, dateFilter, showCompleted]);
+
+  const reviewSummary = useMemo(
+    () => createTodoReviewSummary(activeList?.todos ?? [], { start: reviewStart, end: reviewEnd }),
+    [activeList, reviewEnd, reviewStart]
+  );
+  const localReview = useMemo(() => createLocalReview(reviewSummary), [reviewSummary]);
 
   const completedCount = activeList?.todos.filter((todo) => todo.completed).length ?? 0;
   const openCount = activeList ? activeList.todos.length - completedCount : 0;
@@ -539,11 +600,13 @@ export function App(): ReactElement {
         todoApi.addTodo({
           listId: activeList.id,
           priority,
-          text
+          text,
+          ...(draftDueDates[priority] ? { dueDate: draftDueDates[priority] } : {})
         })
       );
       setActiveDocument(document);
       setDrafts((current) => ({ ...current, [priority]: "" }));
+      setDraftDueDates((current) => ({ ...current, [priority]: "" }));
       await refreshListSummaries();
     }, "已添加待办");
   }
@@ -582,13 +645,37 @@ export function App(): ReactElement {
     }, todo.completed ? "已恢复待办" : "已完成待办");
   }
 
-  async function saveTodoEdit(todo: TodoItem, text: string): Promise<void> {
+  async function addSubtask(parent: TodoItem): Promise<void> {
+    if (!activeList || !todoApi || subtaskDraft?.parentId !== parent.id) return;
+    const text = subtaskDraft.text.trim();
+    if (!text) {
+      setStatus({ kind: "error", message: "子待办内容不能为空" });
+      return;
+    }
+    const undoDocument = cloneDocument(activeList);
+    await runAction(async () => {
+      const document = await persistTodoChange(undoDocument, "已撤销新增子待办", () =>
+        todoApi.addTodo({
+          listId: activeList.id,
+          priority: parent.priority,
+          parentId: parent.id,
+          text,
+          ...(subtaskDraft.dueDate ? { dueDate: subtaskDraft.dueDate } : {})
+        })
+      );
+      setActiveDocument(document);
+      setSubtaskDraft(null);
+      await refreshListSummaries();
+    }, "已添加子待办");
+  }
+
+  async function saveTodoEdit(todo: TodoItem, text: string, dueDate: string): Promise<void> {
     if (!activeList || !todoApi) {
       return;
     }
 
     const nextText = text.trim();
-    if (nextText === todo.text) {
+    if (nextText === todo.text && dueDate === (todo.dueDate ?? "")) {
       setEditingTodo(null);
       return;
     }
@@ -604,7 +691,8 @@ export function App(): ReactElement {
         todoApi.updateTodo({
           listId: activeList.id,
           todoId: todo.id,
-          text: nextText
+          text: nextText,
+          dueDate: dueDate || null
         })
       );
       setActiveDocument(document);
@@ -640,7 +728,13 @@ export function App(): ReactElement {
   }
 
   async function reorderTodo(todo: TodoItem, targetTodo: TodoItem): Promise<void> {
-    if (!activeList || !todoApi || todo.id === targetTodo.id || todo.priority !== targetTodo.priority) {
+    if (
+      !activeList ||
+      !todoApi ||
+      todo.id === targetTodo.id ||
+      todo.priority !== targetTodo.priority ||
+      todo.parentId !== targetTodo.parentId
+    ) {
       clearDragState();
       return;
     }
@@ -722,7 +816,59 @@ export function App(): ReactElement {
   function startEditingTodo(todo: TodoItem): void {
     clearCopyTimer();
     setTodoContextMenu(null);
-    setEditingTodo({ todoId: todo.id, text: todo.text });
+    setEditingTodo({ todoId: todo.id, text: todo.text, dueDate: todo.dueDate ?? "" });
+  }
+
+  function openSubtaskDraft(todo: TodoItem): void {
+    setSubtaskDraft({ parentId: todo.id, text: "", dueDate: "" });
+  }
+
+  function saveAiSettings(): void {
+    const endpoint = aiEndpoint.trim();
+    const model = aiModel.trim();
+    const prompt = aiPrompt.trim();
+    if (!prompt) {
+      setStatus({ kind: "error", message: "AI 提示词不能为空" });
+      return;
+    }
+    window.localStorage.setItem(
+      aiSettingsStorageKey,
+      JSON.stringify({ endpoint, model, prompt })
+    );
+    setAiEndpoint(endpoint);
+    setAiModel(model);
+    setAiPrompt(prompt);
+    setStatus({ kind: "idle", message: "已保存 AI 设置，API Key 仅在本次运行中保留" });
+  }
+
+  async function createAiReview(): Promise<void> {
+    if (!activeList || !todoApi) return;
+    setIsAiReviewLoading(true);
+    setStatus({ kind: "loading", message: "AI 正在生成复盘" });
+    try {
+      const content = await generateAiReview(reviewSummary, {
+        endpoint: aiEndpoint,
+        model: aiModel,
+        apiKey: aiApiKey,
+        prompt: aiPrompt
+      });
+      const document = await todoApi.saveReview({
+        listId: activeList.id,
+        startDate: reviewSummary.range.start,
+        endDate: reviewSummary.range.end,
+        content,
+        prompt: aiPrompt
+      });
+      setActiveDocument(document);
+      setAiReview(content);
+      setSelectedReviewId(document.reviews?.[0]?.id ?? null);
+      await refreshListSummaries();
+      setStatus({ kind: "idle", message: "AI 复盘已生成并永久保存" });
+    } catch (error) {
+      setStatus({ kind: "error", message: readApiError(error) });
+    } finally {
+      setIsAiReviewLoading(false);
+    }
   }
 
   function openTodoContextMenu(
@@ -955,6 +1101,49 @@ export function App(): ReactElement {
     );
   }
 
+  function renderAiPanel(): ReactElement {
+    return (
+      <section className="ai-settings-panel" aria-label="AI 复盘设置">
+        <div className="panel-heading">
+          <Sparkles size={17} />
+          <span>AI 复盘</span>
+        </div>
+        <input
+          value={aiEndpoint}
+          onChange={(event) => setAiEndpoint(event.target.value)}
+          placeholder="https://api.openai.com/v1"
+          aria-label="AI 接口地址"
+        />
+        <input
+          value={aiModel}
+          onChange={(event) => setAiModel(event.target.value)}
+          placeholder="模型名称"
+          aria-label="AI 模型名称"
+        />
+        <input
+          value={aiApiKey}
+          onChange={(event) => setAiApiKey(event.target.value)}
+          placeholder="API Key（仅本次运行）"
+          aria-label="AI API Key"
+          type="password"
+        />
+        <label className="ai-prompt-field">
+          复盘提示词
+          <textarea
+            value={aiPrompt}
+            onChange={(event) => setAiPrompt(event.target.value)}
+            rows={5}
+            aria-label="AI 复盘提示词"
+          />
+        </label>
+        <button type="button" onClick={saveAiSettings}>
+          <Settings size={17} />
+          保存 AI 设置
+        </button>
+      </section>
+    );
+  }
+
   function renderCreatePanel(listNameInputId: string): ReactElement {
     return (
       <section className="create-panel" aria-label="新建 TodoList">
@@ -1092,6 +1281,7 @@ export function App(): ReactElement {
         </div>
 
         {renderSyncPanel()}
+        {renderAiPanel()}
 
         {todoApi ? (
           <>
@@ -1174,6 +1364,136 @@ export function App(): ReactElement {
         <StatusBanner status={status} />
 
         {activeList ? (
+          <div className="workspace-toolbar">
+            <div className="segmented-control" aria-label="工作区视图">
+              <button
+                className={workspaceView === "todos" ? "active" : ""}
+                type="button"
+                onClick={() => setWorkspaceView("todos")}
+              >
+                <Check size={16} />待办
+              </button>
+              <button
+                className={workspaceView === "review" ? "active" : ""}
+                type="button"
+                onClick={() => setWorkspaceView("review")}
+              >
+                <Sparkles size={16} />复盘
+              </button>
+            </div>
+            {workspaceView === "todos" ? (
+              <div className="date-filter-area">
+                <div className="date-filters" aria-label="创建日期筛选">
+                  {([
+                    ["all", "全部"],
+                    ["today", "今天"],
+                    ["week", "本周"],
+                    ["month", "本月"],
+                    ["custom", "自定义日期"]
+                  ] as const).map(([value, label]) => (
+                    <button
+                      className={dateFilter === value ? "active" : ""}
+                      type="button"
+                      key={value}
+                      onClick={() => setDateFilter(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {dateFilter === "custom" ? (
+                  <div className="custom-date-range">
+                    <label>
+                      开始
+                      <input
+                        type="date"
+                        value={customFilterStart}
+                        onChange={(event) => setCustomFilterStart(event.target.value)}
+                        aria-label="自定义开始日期"
+                      />
+                    </label>
+                    <span>至</span>
+                    <label>
+                      结束
+                      <input
+                        type="date"
+                        value={customFilterEnd}
+                        onChange={(event) => setCustomFilterEnd(event.target.value)}
+                        aria-label="自定义结束日期"
+                      />
+                    </label>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {activeList && workspaceView === "review" ? (
+          <section className="review-workspace">
+            <div className="review-controls">
+              <label>
+                开始日期
+                <input type="date" value={reviewStart} onChange={(event) => setReviewStart(event.target.value)} />
+              </label>
+              <label>
+                结束日期
+                <input type="date" value={reviewEnd} onChange={(event) => setReviewEnd(event.target.value)} />
+              </label>
+              <button type="button" disabled={isAiReviewLoading} onClick={() => void createAiReview()}>
+                {isAiReviewLoading ? <Loader2 className="spin" size={17} /> : <Sparkles size={17} />}
+                AI 复盘
+              </button>
+            </div>
+            <div className="review-metrics">
+              <div><strong>{reviewSummary.created.length}</strong><span>新增</span></div>
+              <div><strong>{reviewSummary.completed.length}</strong><span>完成</span></div>
+              <div><strong>{reviewSummary.due.length}</strong><span>到期</span></div>
+              <div className={reviewSummary.overdue.length ? "warning" : ""}><strong>{reviewSummary.overdue.length}</strong><span>逾期</span></div>
+            </div>
+            <div className="review-content">
+              <section>
+                <h3>数据复盘</h3>
+                <p>{localReview}</p>
+              </section>
+              <section>
+                <h3>AI 建议</h3>
+                <p>{aiReview || "配置 AI 接口后，可以基于当前日期范围生成成果总结、阻塞分析和行动建议。"}</p>
+              </section>
+            </div>
+            <section className="review-history">
+              <div className="review-history-heading">
+                <History size={17} />
+                <h3>历史复盘</h3>
+                <span>{activeList.reviews?.length ?? 0}</span>
+              </div>
+              <div className="review-history-list">
+                {(activeList.reviews ?? []).map((review) => (
+                  <button
+                    className={selectedReviewId === review.id ? "review-history-item active" : "review-history-item"}
+                    type="button"
+                    key={review.id}
+                    onClick={() => {
+                      setAiReview(review.content);
+                      setSelectedReviewId(review.id);
+                    }}
+                  >
+                    <strong>
+                      {review.startDate === review.endDate
+                        ? review.startDate
+                        : `${review.startDate} 至 ${review.endDate}`}
+                    </strong>
+                    <span>{formatTodoDate(review.createdAt)}</span>
+                    <p>{review.content}</p>
+                  </button>
+                ))}
+                {(activeList.reviews?.length ?? 0) === 0 ? (
+                  <div className="empty-todos">暂无历史复盘</div>
+                ) : null}
+              </div>
+            </section>
+          </section>
+        ) : activeList ? (
           <div className="priority-grid">
             {PRIORITIES.map((priority) => (
               <section className="priority-section" key={priority}>
@@ -1208,6 +1528,20 @@ export function App(): ReactElement {
                       }
                     }}
                   />
+                  <label className="due-date-field">
+                    <CalendarDays size={15} />
+                    <input
+                      type="date"
+                      value={draftDueDates[priority]}
+                      onChange={(event) =>
+                        setDraftDueDates((current) => ({
+                          ...current,
+                          [priority]: event.target.value
+                        }))
+                      }
+                      aria-label={`${priority} 截止日期`}
+                    />
+                  </label>
                   <button className="icon-button" type="submit" title="添加" aria-label="添加待办">
                     <Plus size={18} />
                   </button>
@@ -1222,8 +1556,11 @@ export function App(): ReactElement {
                       completionEffectKeys.has(createTodoEffectKey(activeList.id, todo.id));
                     const isDragging = draggingTodo?.todoId === todo.id;
                     const isDragTarget = dragOverTodoId === todo.id;
+                    const childTodos = activeList.todos.filter((item) => item.parentId === todo.id);
+                    const completedChildren = childTodos.filter((item) => item.completed).length;
                     const todoClassName = [
                       "todo",
+                      todo.parentId ? "child-todo" : "",
                       todo.completed ? "completed" : "",
                       isEditing ? "editing" : "",
                       isCompletionEffectActive ? "completion-effect" : "",
@@ -1236,7 +1573,7 @@ export function App(): ReactElement {
                       <li
                         key={todo.id}
                         className={todoClassName}
-                        draggable={!isEditing}
+                        draggable={!isEditing && subtaskDraft?.parentId !== todo.id}
                         onContextMenu={(event) => openTodoContextMenu(event, activeList.id, todo)}
                         onDragStart={(event) => {
                           startDraggingTodo(todo);
@@ -1244,7 +1581,15 @@ export function App(): ReactElement {
                           event.dataTransfer.setData("text/plain", todo.id);
                         }}
                         onDragOver={(event) => {
-                          if (draggingTodo?.priority !== todo.priority || draggingTodo.todoId === todo.id) {
+                          const draggedTodo = activeList.todos.find(
+                            (item) => item.id === draggingTodo?.todoId
+                          );
+                          if (
+                            !draggedTodo ||
+                            draggedTodo.priority !== todo.priority ||
+                            draggedTodo.parentId !== todo.parentId ||
+                            draggedTodo.id === todo.id
+                          ) {
                             return;
                           }
 
@@ -1280,40 +1625,105 @@ export function App(): ReactElement {
                           {todo.completed ? <Check size={16} /> : <Circle size={16} />}
                         </button>
                         {isEditing ? (
-                          <textarea
-                            ref={editingTextareaRef}
-                            className="todo-edit-input"
-                            value={editingTodo.text}
-                            rows={6}
-                            aria-label="编辑待办内容"
-                            onChange={(event) => {
-                              resizeTodoEditTextarea(event.currentTarget);
-                              setEditingTodo({ todoId: todo.id, text: event.target.value });
-                            }}
-                            onBlur={() => void saveTodoEdit(todo, editingTodo.text)}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter" && event.ctrlKey) {
-                                event.preventDefault();
-                                void saveTodoEdit(todo, editingTodo.text);
-                              }
-                              if (event.key === "Escape") {
-                                setEditingTodo(null);
-                              }
-                            }}
-                          />
+                          <div className="todo-edit-fields">
+                            <textarea
+                              ref={editingTextareaRef}
+                              className="todo-edit-input"
+                              value={editingTodo.text}
+                              rows={6}
+                              aria-label="编辑待办内容"
+                              onChange={(event) => {
+                                resizeTodoEditTextarea(event.currentTarget);
+                                setEditingTodo({ ...editingTodo, text: event.target.value });
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" && event.ctrlKey) {
+                                  event.preventDefault();
+                                  void saveTodoEdit(todo, editingTodo.text, editingTodo.dueDate);
+                                }
+                                if (event.key === "Escape") setEditingTodo(null);
+                              }}
+                            />
+                            <div className="todo-edit-actions">
+                              <label className="due-date-field">
+                                <CalendarDays size={15} />
+                                <input
+                                  type="date"
+                                  value={editingTodo.dueDate}
+                                  onChange={(event) =>
+                                    setEditingTodo({ ...editingTodo, dueDate: event.target.value })
+                                  }
+                                  aria-label="截止日期"
+                                />
+                              </label>
+                              <button type="button" onClick={() => void saveTodoEdit(todo, editingTodo.text, editingTodo.dueDate)}>
+                                <Check size={16} />保存
+                              </button>
+                              <button className="icon-button" type="button" title="取消" aria-label="取消编辑" onClick={() => setEditingTodo(null)}>
+                                <X size={16} />
+                              </button>
+                            </div>
+                          </div>
                         ) : (
-                          <button
-                            className="todo-text-button"
-                            type="button"
-                            title="单击复制，双击编辑"
-                            aria-label={`复制或编辑待办内容：${todo.text}`}
-                            onClick={() => scheduleCopyTodoText(todo.text)}
-                            onDoubleClick={() => startEditingTodo(todo)}
-                          >
-                            <span>{todo.text}</span>
-                            <Clipboard size={14} />
-                          </button>
+                          <div className="todo-body">
+                            <button
+                              className="todo-text-button"
+                              type="button"
+                              title="单击复制，双击编辑"
+                              aria-label={`复制或编辑待办内容：${todo.text}`}
+                              onClick={() => scheduleCopyTodoText(todo.text)}
+                              onDoubleClick={() => startEditingTodo(todo)}
+                            >
+                              <span>{todo.text}</span>
+                              <Clipboard size={14} />
+                            </button>
+                            <div className="todo-meta-row">
+                              {todo.dueDate ? (
+                                <span className={!todo.completed && todo.dueDate < getTodayDateKey() ? "overdue" : ""}>
+                                  <CalendarDays size={13} />截止 {todo.dueDate}
+                                </span>
+                              ) : null}
+                              {todo.completedAt ? (
+                                <span><Check size={13} />完成 {formatTodoDate(todo.completedAt)}</span>
+                              ) : !todo.dueDate && todo.createdAt ? (
+                                <span className="created-date"><CalendarDays size={13} />创建 {formatTodoDate(todo.createdAt)}</span>
+                              ) : null}
+                              {!todo.parentId && childTodos.length ? (
+                                <span>{completedChildren}/{childTodos.length} 子待办</span>
+                              ) : null}
+                              {!todo.parentId ? (
+                                <button className="subtask-button" type="button" title="添加子待办" aria-label="添加子待办" onClick={() => openSubtaskDraft(todo)}>
+                                  <ListPlus size={14} />
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
                         )}
+                        {subtaskDraft?.parentId === todo.id ? (
+                          <form
+                            className="subtask-form"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              void addSubtask(todo);
+                            }}
+                          >
+                            <input
+                              value={subtaskDraft.text}
+                              onChange={(event) => setSubtaskDraft({ ...subtaskDraft, text: event.target.value })}
+                              placeholder="添加子待办"
+                              aria-label="子待办内容"
+                              autoFocus
+                            />
+                            <input
+                              type="date"
+                              value={subtaskDraft.dueDate}
+                              onChange={(event) => setSubtaskDraft({ ...subtaskDraft, dueDate: event.target.value })}
+                              aria-label="子待办截止日期"
+                            />
+                            <button className="icon-button" type="submit" title="添加" aria-label="添加子待办"><Plus size={16} /></button>
+                            <button className="icon-button" type="button" title="取消" aria-label="取消添加子待办" onClick={() => setSubtaskDraft(null)}><X size={16} /></button>
+                          </form>
+                        ) : null}
                       </li>
                     );
                   })}
@@ -1417,6 +1827,7 @@ export function App(): ReactElement {
               </button>
             </div>
             {renderSyncPanel()}
+            {renderAiPanel()}
           </section>
         </div>
       ) : null}
@@ -1483,7 +1894,8 @@ function resizeTodoEditTextarea(textarea: HTMLTextAreaElement): void {
 function cloneDocument(document: TodoListDocument): TodoListDocument {
   return {
     ...document,
-    todos: document.todos.map((todo) => ({ ...todo }))
+    todos: document.todos.map((todo) => ({ ...todo })),
+    reviews: (document.reviews ?? []).map((review) => ({ ...review }))
   };
 }
 
@@ -1518,4 +1930,28 @@ function downloadTextFile(fileName: string, text: string): void {
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(url);
+}
+
+function readAiSettings(): { endpoint: string; model: string; prompt: string } {
+  const fallback = {
+    endpoint: "https://api.openai.com/v1",
+    model: "gpt-5-mini",
+    prompt: defaultAiReviewPrompt
+  };
+  try {
+    const raw = window.localStorage.getItem(aiSettingsStorageKey);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as {
+      endpoint?: unknown;
+      model?: unknown;
+      prompt?: unknown;
+    };
+    return {
+      endpoint: typeof parsed.endpoint === "string" ? parsed.endpoint : fallback.endpoint,
+      model: typeof parsed.model === "string" ? parsed.model : fallback.model,
+      prompt: typeof parsed.prompt === "string" ? parsed.prompt : fallback.prompt
+    };
+  } catch {
+    return fallback;
+  }
 }

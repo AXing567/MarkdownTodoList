@@ -8,6 +8,69 @@ import {
 import type { SyncOperation } from "./todoTypes";
 
 describe("syncModel", () => {
+  it("persists review records through sync and markdown export", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "create",
+      type: "createList",
+      createdAt: "2026-07-13T08:00:00.000Z",
+      payload: { listId: "list", name: "Reviews" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "save-review",
+      type: "saveReview",
+      createdAt: "2026-07-13T09:00:00.000Z",
+      payload: {
+        listId: "list",
+        reviewId: "review-1",
+        startDate: "2026-07-01",
+        endDate: "2026-07-13",
+        content: "AI review result",
+        prompt: "Custom prompt"
+      }
+    });
+
+    expect(snapshot.lists[0]?.reviews?.[0]).toEqual(
+      expect.objectContaining({ id: "review-1", prompt: "Custom prompt" })
+    );
+    expect(exportListToMarkdown(snapshot.lists[0]!).markdown).toContain("<!-- todo-review:");
+  });
+
+  it("adds child todos and deletes them with their parent", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "create",
+      type: "createList",
+      createdAt: "2026-07-13T00:00:00.000Z",
+      payload: { listId: "list", name: "Nested" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "parent",
+      type: "addTodo",
+      createdAt: "2026-07-13T00:01:00.000Z",
+      payload: { listId: "list", todoId: "todo-parent", priority: "P0", text: "Parent" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "child",
+      type: "addTodo",
+      createdAt: "2026-07-13T00:02:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "todo-child",
+        parentId: "todo-parent",
+        priority: "P0",
+        text: "Child"
+      }
+    });
+    expect(snapshot.lists[0]?.todos[1]?.parentId).toBe("todo-parent");
+
+    snapshot = applySyncOperation(snapshot, {
+      id: "delete",
+      type: "deleteTodo",
+      createdAt: "2026-07-13T00:03:00.000Z",
+      payload: { listId: "list", todoId: "todo-parent" }
+    });
+    expect(snapshot.lists[0]?.todos).toEqual([]);
+  });
+
   it("imports markdown into a remote list and exports it back", () => {
     const snapshot = applySyncOperation(createEmptySnapshot(), {
       id: "op-import",
@@ -35,6 +98,34 @@ describe("syncModel", () => {
     ]);
 
     expect(exportListToMarkdown(snapshot.lists[0]!).markdown).toContain("- [ ] Ship sync");
+  });
+
+  it("preserves todo date metadata through markdown import and export", () => {
+    const snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "op-import",
+      type: "importMarkdown",
+      createdAt: "2026-07-13T10:00:00.000Z",
+      payload: {
+        listId: "list-1",
+        name: "Work",
+        markdown:
+          "# P0\n- [x] Ship date records\n" +
+          '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z","dueDate":"2026-07-14","completedAt":"2026-07-13T09:00:00.000Z"} -->\n'
+      }
+    });
+
+    expect(snapshot.lists[0]?.todos[0]).toEqual(
+      expect.objectContaining({
+        createdAt: "2026-07-13T08:00:00.000Z",
+        dueDate: "2026-07-14",
+        completedAt: "2026-07-13T09:00:00.000Z",
+        updatedAt: "2026-07-13T10:00:00.000Z",
+        version: 1
+      })
+    );
+    expect(exportListToMarkdown(snapshot.lists[0]!).markdown).toContain(
+      '<!-- todo-meta: {"createdAt":"2026-07-13T08:00:00.000Z","dueDate":"2026-07-14","completedAt":"2026-07-13T09:00:00.000Z"} -->'
+    );
   });
 
   it("replaces an existing remote list when importing the same list id", () => {
@@ -94,7 +185,7 @@ describe("syncModel", () => {
     };
 
     const snapshot = [createList, addTodo, updateTodo, toggleTodo].reduce(
-      applySyncOperation,
+      (currentSnapshot, operation) => applySyncOperation(currentSnapshot, operation),
       createEmptySnapshot()
     );
 
@@ -141,6 +232,107 @@ describe("syncModel", () => {
     }
 
     expect(snapshot.lists[0]?.todos.map((todo) => todo.id)).toEqual(["todo-2", "todo-1"]);
+  });
+
+  it("records created and completed dates for remote todo operations", () => {
+    const created = applySyncOperation(createEmptySnapshot(), {
+      id: "op-create",
+      type: "createList",
+      createdAt: "2026-07-13T08:00:00.000Z",
+      payload: { listId: "list-1", name: "Today" }
+    });
+    const added = applySyncOperation(created, {
+      id: "op-add",
+      type: "addTodo",
+      createdAt: "2026-07-13T08:01:00.000Z",
+      payload: {
+        listId: "list-1",
+        todoId: "todo-1",
+        priority: "P0",
+        text: "Build date records",
+        dueDate: "2026-07-14"
+      }
+    });
+    const completed = applySyncOperation(added, {
+      id: "op-toggle-done",
+      type: "toggleTodo",
+      createdAt: "2026-07-13T08:02:00.000Z",
+      payload: { listId: "list-1", todoId: "todo-1", completed: true }
+    });
+    const reopened = applySyncOperation(completed, {
+      id: "op-toggle-open",
+      type: "toggleTodo",
+      createdAt: "2026-07-13T08:03:00.000Z",
+      payload: { listId: "list-1", todoId: "todo-1", completed: false }
+    });
+
+    expect(added.lists[0]?.todos[0]).toEqual(
+      expect.objectContaining({
+        createdAt: "2026-07-13T08:01:00.000Z",
+        dueDate: "2026-07-14",
+        completed: false
+      })
+    );
+    expect(completed.lists[0]?.todos[0]).toEqual(
+      expect.objectContaining({
+        completed: true,
+        completedAt: "2026-07-13T08:02:00.000Z"
+      })
+    );
+    expect(reopened.lists[0]?.todos[0]).toEqual(
+      expect.objectContaining({
+        createdAt: "2026-07-13T08:01:00.000Z",
+        dueDate: "2026-07-14",
+        completed: false
+      })
+    );
+    expect(reopened.lists[0]?.todos[0]?.completedAt).toBeUndefined();
+  });
+
+  it("records explicitly provided date metadata for remote todo operations", () => {
+    let snapshot = createEmptySnapshot();
+    for (const operation of [
+      {
+        id: "op-create",
+        type: "createList",
+        createdAt: "2026-07-13T08:00:00.000Z",
+        payload: { listId: "list-1", name: "Today" }
+      },
+      {
+        id: "op-add",
+        type: "addTodo",
+        createdAt: "2026-07-13T08:01:00.000Z",
+        payload: {
+          listId: "list-1",
+          todoId: "todo-1",
+          priority: "P0",
+          text: "Build date records",
+          dueDate: "2026-07-14"
+        }
+      },
+      {
+        id: "op-toggle-done",
+        type: "toggleTodo",
+        createdAt: "2026-07-13T08:02:00.000Z",
+        payload: {
+          listId: "list-1",
+          todoId: "todo-1",
+          completed: true,
+          completedAt: "2026-07-13T09:00:00.000Z"
+        }
+      }
+    ] satisfies SyncOperation[]) {
+      snapshot = applySyncOperation(snapshot, operation);
+    }
+
+    expect(snapshot.lists[0]?.todos[0]).toEqual(
+      expect.objectContaining({
+        createdAt: "2026-07-13T08:01:00.000Z",
+        dueDate: "2026-07-14",
+        completed: true,
+        completedAt: "2026-07-13T09:00:00.000Z"
+      })
+    );
   });
 
   it("throws model errors for missing lists and empty todo text", () => {

@@ -13,6 +13,7 @@ import {
   removeTodoList,
   reorderTodo,
   revealFile,
+  saveReview,
   toggleTodo,
   updateTodo
 } from "./todoService";
@@ -36,6 +37,9 @@ export function registerIpcHandlers(): void {
   );
   ipcMain.handle("todo:reorder", (_event, request) =>
     withErrors(() => reorderTodo(request))
+  );
+  ipcMain.handle("todo:save-review", (_event, request) =>
+    withErrors(() => saveReview(request))
   );
   ipcMain.handle("todo:remove", (_event, listId) =>
     withErrors(() => removeTodoList(listId))

@@ -1,0 +1,178 @@
+import type { TodoItem } from "../../shared/todoTypes";
+
+export type TodoDateFilter = "all" | "today" | "week" | "month" | "custom";
+
+export type ReviewDateRange = {
+  start: string;
+  end: string;
+};
+
+export type TodoReviewSummary = {
+  range: ReviewDateRange;
+  created: TodoItem[];
+  completed: TodoItem[];
+  due: TodoItem[];
+  overdue: TodoItem[];
+  open: TodoItem[];
+};
+
+export function getTodayDateKey(now = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+export function getTodoDateKey(value?: string): string | null {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : getTodayDateKey(date);
+}
+
+export function matchesDateFilter(
+  todo: TodoItem,
+  filter: TodoDateFilter,
+  today = getTodayDateKey(),
+  customRange: ReviewDateRange = { start: today, end: today }
+): boolean {
+  const createdDate = getTodoDateKey(todo.createdAt);
+  switch (filter) {
+    case "today":
+      return createdDate === today;
+    case "week": {
+      const { start, end } = getWeekRange(today);
+      return Boolean(createdDate && createdDate >= start && createdDate <= end);
+    }
+    case "month":
+      return Boolean(createdDate && createdDate.startsWith(today.slice(0, 7)));
+    case "custom": {
+      const start = customRange.start || today;
+      const end = customRange.end || start;
+      const normalizedRange = start <= end ? { start, end } : { start: end, end: start };
+      return Boolean(
+        createdDate && createdDate >= normalizedRange.start && createdDate <= normalizedRange.end
+      );
+    }
+    case "all":
+      return true;
+  }
+}
+
+export function filterTodoHierarchy(
+  todos: TodoItem[],
+  filter: TodoDateFilter,
+  showCompleted: boolean,
+  completionEffectIds: ReadonlySet<string> = new Set(),
+  customRange: ReviewDateRange = {
+    start: getTodayDateKey(),
+    end: getTodayDateKey()
+  }
+): TodoItem[] {
+  const today = getTodayDateKey();
+  const matchingIds = new Set(
+    todos
+      .filter(
+        (todo) =>
+          matchesDateFilter(todo, filter, today, customRange) &&
+          (showCompleted || !todo.completed || completionEffectIds.has(todo.id))
+      )
+      .map((todo) => todo.id)
+  );
+  let addedParent = true;
+  while (addedParent) {
+    addedParent = false;
+    for (const todo of todos) {
+      if (todo.parentId && matchingIds.has(todo.id) && !matchingIds.has(todo.parentId)) {
+        matchingIds.add(todo.parentId);
+        addedParent = true;
+      }
+    }
+  }
+  return orderTodoHierarchy(todos.filter((todo) => matchingIds.has(todo.id)));
+}
+
+export function orderTodoHierarchy(todos: TodoItem[]): TodoItem[] {
+  const ids = new Set(todos.map((todo) => todo.id));
+  const childrenByParent = new Map<string, TodoItem[]>();
+  for (const todo of todos) {
+    if (todo.parentId && ids.has(todo.parentId)) {
+      const children = childrenByParent.get(todo.parentId) ?? [];
+      children.push(todo);
+      childrenByParent.set(todo.parentId, children);
+    }
+  }
+  const ordered: TodoItem[] = [];
+  const visited = new Set<string>();
+  const append = (todo: TodoItem): void => {
+    if (visited.has(todo.id)) return;
+    visited.add(todo.id);
+    ordered.push(todo);
+    for (const child of childrenByParent.get(todo.id) ?? []) append(child);
+  };
+  for (const todo of todos.filter((item) => !item.parentId || !ids.has(item.parentId))) append(todo);
+  for (const todo of todos) append(todo);
+  return ordered;
+}
+
+export function createTodoReviewSummary(
+  todos: TodoItem[],
+  range: ReviewDateRange
+): TodoReviewSummary {
+  const today = getTodayDateKey();
+  const completeRange = { start: range.start || today, end: range.end || range.start || today };
+  const normalizedRange = completeRange.start <= completeRange.end
+    ? completeRange
+    : { start: completeRange.end, end: completeRange.start };
+  const inRange = (value?: string): boolean => {
+    const date = getTodoDateKey(value);
+    return Boolean(date && date >= normalizedRange.start && date <= normalizedRange.end);
+  };
+  return {
+    range: normalizedRange,
+    created: todos.filter((todo) => inRange(todo.createdAt)),
+    completed: todos.filter((todo) => inRange(todo.completedAt)),
+    due: todos.filter((todo) => inRange(todo.dueDate)),
+    overdue: todos.filter(
+      (todo) => !todo.completed && Boolean(todo.dueDate && todo.dueDate < normalizedRange.end)
+    ),
+    open: todos.filter((todo) => !todo.completed)
+  };
+}
+
+export function createLocalReview(summary: TodoReviewSummary): string {
+  const completionRate = summary.created.length
+    ? Math.round((summary.completed.length / summary.created.length) * 100)
+    : 0;
+  const lines = [
+    `${summary.range.start === summary.range.end ? summary.range.start : `${summary.range.start} 至 ${summary.range.end}`}复盘`,
+    `期间新增 ${summary.created.length} 项，完成 ${summary.completed.length} 项，完成新增比为 ${completionRate}%。`,
+    `到期 ${summary.due.length} 项，当前逾期 ${summary.overdue.length} 项，仍有 ${summary.open.length} 项未完成。`
+  ];
+  if (summary.completed.length) {
+    lines.push(`完成事项：${summary.completed.slice(0, 5).map((todo) => todo.text.split("\n")[0]).join("；")}。`);
+  }
+  if (summary.overdue.length) {
+    lines.push(`建议优先处理：${summary.overdue.slice(0, 5).map((todo) => todo.text.split("\n")[0]).join("；")}。`);
+  } else {
+    lines.push("当前没有逾期待办，可以继续按优先级推进未完成事项。");
+  }
+  return lines.join("\n\n");
+}
+
+export function formatTodoDate(value: string): string {
+  const dateKey = getTodoDateKey(value);
+  if (!dateKey) return value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return dateKey;
+  const date = new Date(value);
+  return `${dateKey} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function getWeekRange(dateKey: string): ReviewDateRange {
+  const date = new Date(`${dateKey}T00:00:00`);
+  const offsetFromMonday = (date.getDay() + 6) % 7;
+  date.setDate(date.getDate() - offsetFromMonday);
+  const start = getTodayDateKey(date);
+  date.setDate(date.getDate() + 6);
+  return { start, end: getTodayDateKey(date) };
+}

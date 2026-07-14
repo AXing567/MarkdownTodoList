@@ -1,5 +1,6 @@
 import {
   applySyncOperation,
+  applySyncOperations,
   createClientId,
   createEmptySnapshot,
   createSummaryFromDocument,
@@ -7,11 +8,13 @@ import {
 } from "../../shared/syncModel";
 import {
   type AddTodoRequest,
+  type AddTodoOperation,
   type CreateTodoListRequest,
   type DeleteTodoRequest,
   type ExportMarkdownResponse,
   type ImportMarkdownRequest,
   type ReorderTodoRequest,
+  type SaveTodoReviewRequest,
   type SyncOperation,
   type SyncOperationResponse,
   type SyncOperationRequest,
@@ -22,6 +25,7 @@ import {
   type TodoChangeEvent,
   type TodoListDocument,
   type TodoListSummary,
+  type ToggleTodoOperation,
   type ToggleTodoRequest,
   type UpdateTodoRequest
 } from "../../shared/todoTypes";
@@ -120,27 +124,42 @@ export class RemoteTodoApi implements TodoApi {
   }
 
   async addTodo(request: AddTodoRequest): Promise<TodoListDocument> {
+    const createdAt = new Date().toISOString();
+    const payload: AddTodoOperation["payload"] = {
+      listId: request.listId,
+      todoId: request.todoId ?? createClientId("todo"),
+      priority: request.priority,
+      text: request.text,
+      createdAt: request.createdAt ?? createdAt
+    };
+    if (request.dueDate) {
+      payload.dueDate = request.dueDate;
+    }
+    if (request.parentId) {
+      payload.parentId = request.parentId;
+    }
+
     const operation: SyncOperation = {
       id: createClientId("op"),
       type: "addTodo",
-      createdAt: new Date().toISOString(),
-      payload: {
-        listId: request.listId,
-        todoId: request.todoId ?? createClientId("todo"),
-        priority: request.priority,
-        text: request.text
-      }
+      createdAt,
+      payload
     };
     await this.applyOperation(operation);
     return this.readTodoList(request.listId);
   }
 
   async toggleTodo(request: ToggleTodoRequest): Promise<TodoListDocument> {
+    const createdAt = new Date().toISOString();
+    const payload: ToggleTodoOperation["payload"] = {
+      ...request,
+      completedAt: request.completed ? request.completedAt ?? createdAt : null
+    };
     const operation: SyncOperation = {
       id: createClientId("op"),
       type: "toggleTodo",
-      createdAt: new Date().toISOString(),
-      payload: request
+      createdAt,
+      payload
     };
     await this.applyOperation(operation);
     return this.readTodoList(request.listId);
@@ -174,6 +193,25 @@ export class RemoteTodoApi implements TodoApi {
       type: "reorderTodo",
       createdAt: new Date().toISOString(),
       payload: request
+    };
+    await this.applyOperation(operation);
+    return this.readTodoList(request.listId);
+  }
+
+  async saveReview(request: SaveTodoReviewRequest): Promise<TodoListDocument> {
+    const createdAt = request.createdAt ?? new Date().toISOString();
+    const operation: SyncOperation = {
+      id: createClientId("op"),
+      type: "saveReview",
+      createdAt,
+      payload: {
+        listId: request.listId,
+        reviewId: request.reviewId ?? createClientId("review"),
+        startDate: request.startDate,
+        endDate: request.endDate,
+        content: request.content,
+        prompt: request.prompt
+      }
     };
     await this.applyOperation(operation);
     return this.readTodoList(request.listId);
@@ -260,6 +298,7 @@ export class RemoteTodoApi implements TodoApi {
     }
 
     this.flushing = true;
+    let shouldFlushAgain = false;
     try {
       const body: SyncOperationRequest = {
         operations: this.state.pendingOperations
@@ -273,7 +312,10 @@ export class RemoteTodoApi implements TodoApi {
       this.state.pendingOperations = this.state.pendingOperations.filter(
         (operation) => !acceptedIds.has(operation.id)
       );
-      this.state.snapshot = result.snapshot;
+      this.state.snapshot = applySyncOperations(result.snapshot, this.state.pendingOperations, {
+        tolerateMissingDelete: true
+      });
+      shouldFlushAgain = this.state.pendingOperations.length > 0;
       this.persist();
       this.emitChange();
     } catch {
@@ -281,6 +323,9 @@ export class RemoteTodoApi implements TodoApi {
       this.emitChange();
     } finally {
       this.flushing = false;
+      if (shouldFlushAgain) {
+        void this.flushPendingOperations();
+      }
     }
   }
 
@@ -503,6 +548,7 @@ function parseRemoteMessage(value: unknown): RemoteMessage | null {
 function cloneDocument(document: TodoListDocument): TodoListDocument {
   return {
     ...document,
-    todos: document.todos.map((todo) => ({ ...todo }))
+    todos: document.todos.map((todo) => ({ ...todo })),
+    reviews: (document.reviews ?? []).map((review) => ({ ...review }))
   };
 }

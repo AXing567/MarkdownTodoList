@@ -1,20 +1,38 @@
-import { PRIORITIES, type Priority, type TodoItem } from "./todoTypes";
+import {
+  PRIORITIES,
+  type Priority,
+  type TodoDateMetadata,
+  type TodoItem,
+  type TodoReviewRecord
+} from "./todoTypes";
 
-type ParsedLine = {
+export type ParsedLine = {
   raw: string;
   priority: Priority | null;
   todoId: string | null;
-  todoLinePart: "task" | "continuation" | null;
+  todoLinePart: "task" | "continuation" | "metadata" | null;
+  indent: string;
 };
 
-type ParsedMarkdown = {
+export type ParsedMarkdown = {
   lines: ParsedLine[];
   todos: TodoItem[];
+  reviews: TodoReviewRecord[];
+};
+
+type TodoStackEntry = {
+  id: string;
+  indentLength: number;
 };
 
 const headingPattern = /^#\s+(P[0-2])\s*$/;
+const anyHeadingPattern = /^#{1,6}\s+/;
 const todoPattern = /^(\s*)-\s+\[([ xX])]\s+(.*)$/;
-const continuationPattern = /^ {2,}(.*)$/;
+const continuationPattern = /^(\s+)(.*)$/;
+const metadataPattern = /^(\s*)<!--\s*todo-meta:\s*(\{.*\})\s*-->\s*$/;
+const reviewMetadataPattern = /^<!--\s*todo-review:\s*(\{.*\})\s*-->\s*$/;
+const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const dateTimePattern = /^\d{4}-\d{2}-\d{2}T.+$/;
 
 export function createEmptyMarkdown(): string {
   return PRIORITIES.map((priority) => `# ${priority}\n`).join("\n").trimEnd() + "\n";
@@ -24,17 +42,60 @@ export function parseMarkdown(content: string): TodoItem[] {
   return parseMarkdownWithLines(content).todos;
 }
 
-export function renderMarkdown(todos: TodoItem[]): string {
+export function renderMarkdown(todos: TodoItem[], reviews: TodoReviewRecord[] = []): string {
   const lines: string[] = [];
   for (const priority of PRIORITIES) {
     lines.push(`# ${priority}`);
-    for (const todo of todos.filter((item) => item.priority === priority)) {
-      lines.push(...createTodoMarkdownLines(todo.completed ? "x" : " ", todo.text));
+    const priorityTodos = todos.filter((todo) => todo.priority === priority);
+    const ids = new Set(priorityTodos.map((todo) => todo.id));
+    const childrenByParent = new Map<string, TodoItem[]>();
+    for (const todo of priorityTodos) {
+      if (todo.parentId && ids.has(todo.parentId)) {
+        const children = childrenByParent.get(todo.parentId) ?? [];
+        children.push(todo);
+        childrenByParent.set(todo.parentId, children);
+      }
+    }
+
+    const visited = new Set<string>();
+    const renderTodo = (todo: TodoItem, depth: number): void => {
+      if (visited.has(todo.id)) {
+        return;
+      }
+      visited.add(todo.id);
+      const indent = "  ".repeat(depth);
+      lines.push(...createTodoMarkdownLines(todo.completed ? "x" : " ", todo.text, indent, todo));
+      for (const child of childrenByParent.get(todo.id) ?? []) {
+        renderTodo(child, depth + 1);
+      }
+    };
+
+    for (const todo of priorityTodos.filter((item) => !item.parentId || !ids.has(item.parentId))) {
+      renderTodo(todo, 0);
+    }
+    for (const todo of priorityTodos) {
+      renderTodo(todo, 0);
+    }
+    lines.push("");
+  }
+
+  if (reviews.length > 0) {
+    lines.push("# Reviews");
+    for (const review of reviews) {
+      lines.push(createTodoReviewMetadataLine(review));
     }
     lines.push("");
   }
 
   return normalizeTrailingNewline(lines.join("\n"));
+}
+
+export function parseTodoReviews(content: string): TodoReviewRecord[] {
+  return content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map(parseTodoReviewMetadataLine)
+    .filter((review): review is TodoReviewRecord => review !== null);
 }
 
 export function normalizeTodoText(text: string): string {
@@ -55,77 +116,134 @@ export function normalizeTodoText(text: string): string {
 export function createTodoMarkdownLines(
   completedMark: string,
   text: string,
-  indent = ""
+  indent = "",
+  metadata: TodoDateMetadata = {}
 ): string[] {
   const [firstLine = "", ...restLines] = text.split("\n");
-  return [
+  const lines = [
     `${indent}- [${completedMark}] ${firstLine}`,
     ...restLines.map((line) => `${indent}  ${line}`)
   ];
+  const metadataLine = createTodoMetadataLine(metadata);
+  if (metadataLine) {
+    lines.push(`${indent}${metadataLine}`);
+  }
+
+  return lines;
 }
 
 export function parseMarkdownWithLines(content: string): ParsedMarkdown {
-  const normalizedContent = content.replace(/\r\n/g, "\n");
-  const sourceLines = normalizedContent.split("\n");
+  const sourceLines = content.replace(/\r\n/g, "\n").split("\n");
   const lines: ParsedLine[] = [];
   const todos: TodoItem[] = [];
-  let currentPriority: Priority | null = null;
+  const reviews: TodoReviewRecord[] = [];
+  const todoStack: TodoStackEntry[] = [];
   const occurrenceByStableKey = new Map<string, number>();
+  let currentPriority: Priority | null = null;
 
   for (let index = 0; index < sourceLines.length; index += 1) {
     const raw = sourceLines[index] ?? "";
     const headingMatch = raw.match(headingPattern);
     if (headingMatch?.[1] && isPriority(headingMatch[1])) {
       currentPriority = headingMatch[1];
-      lines.push({ raw, priority: currentPriority, todoId: null, todoLinePart: null });
+      todoStack.length = 0;
+      lines.push({ raw, priority: currentPriority, todoId: null, todoLinePart: null, indent: "" });
       continue;
     }
 
-    const previousLine = lines.at(-1);
-    const continuationMatch = raw.match(continuationPattern);
-    if (continuationMatch && previousLine?.todoId && previousLine.priority === currentPriority) {
-      lines.push({
-        raw,
-        priority: currentPriority,
-        todoId: previousLine.todoId,
-        todoLinePart: "continuation"
-      });
+    if (anyHeadingPattern.test(raw)) {
+      currentPriority = null;
+      todoStack.length = 0;
+      lines.push({ raw, priority: null, todoId: null, todoLinePart: null, indent: "" });
+      continue;
+    }
+
+    const review = parseTodoReviewMetadataLine(raw);
+    if (review) {
+      reviews.push(review);
+      lines.push({ raw, priority: null, todoId: null, todoLinePart: null, indent: "" });
       continue;
     }
 
     const todoMatch = raw.match(todoPattern);
     if (todoMatch && currentPriority) {
-      const completedMark = todoMatch[2] ?? " ";
+      const indent = todoMatch[1] ?? "";
+      const indentLength = indent.length;
+      while ((todoStack.at(-1)?.indentLength ?? -1) >= indentLength) {
+        todoStack.pop();
+      }
+      const parentId = todoStack.at(-1)?.id;
       const textLines = [todoMatch[3]?.trim() ?? ""];
       for (let nextIndex = index + 1; nextIndex < sourceLines.length; nextIndex += 1) {
         const nextRaw = sourceLines[nextIndex] ?? "";
-        const nextContinuationMatch = nextRaw.match(continuationPattern);
-        if (!nextContinuationMatch) {
+        if (todoPattern.test(nextRaw) || metadataPattern.test(nextRaw)) {
           break;
         }
-
-        textLines.push(nextContinuationMatch[1]?.trimEnd() ?? "");
+        const continuationMatch = nextRaw.match(continuationPattern);
+        const continuationIndent = continuationMatch?.[1]?.length ?? 0;
+        if (!continuationMatch || continuationIndent < indentLength + 2) {
+          break;
+        }
+        textLines.push(nextRaw.slice(indentLength + 2).trimEnd());
       }
+
       const text = textLines.join("\n");
-      const stableKey = `${currentPriority}:${text}`;
+      const stableKey = `${currentPriority}:${parentId ?? "root"}:${text}`;
       const occurrence = occurrenceByStableKey.get(stableKey) ?? 0;
       occurrenceByStableKey.set(stableKey, occurrence + 1);
-      const todoId = createStableTodoId(currentPriority, text, occurrence);
-
-      todos.push({
+      const todoId = createStableTodoId(currentPriority, `${parentId ?? "root"}:${text}`, occurrence);
+      const todo: TodoItem = {
         id: todoId,
         priority: currentPriority,
         text,
-        completed: completedMark.toLowerCase() === "x"
-      });
-      lines.push({ raw, priority: currentPriority, todoId, todoLinePart: "task" });
+        completed: (todoMatch[2] ?? " ").toLowerCase() === "x"
+      };
+      if (parentId) {
+        todo.parentId = parentId;
+      }
+      todos.push(todo);
+      todoStack.push({ id: todoId, indentLength });
+      lines.push({ raw, priority: currentPriority, todoId, todoLinePart: "task", indent });
       continue;
     }
 
-    lines.push({ raw, priority: currentPriority, todoId: null, todoLinePart: null });
+    const metadataMatch = raw.match(metadataPattern);
+    if (metadataMatch && currentPriority) {
+      const indent = metadataMatch[1] ?? "";
+      const owner = findStackEntry(todoStack, indent.length, true);
+      const metadata = parseTodoMetadataLine(raw);
+      const todo = owner ? todos.find((item) => item.id === owner.id) : undefined;
+      if (metadata && todo) {
+        Object.assign(todo, metadata);
+      }
+      lines.push({
+        raw,
+        priority: currentPriority,
+        todoId: todo?.id ?? null,
+        todoLinePart: todo ? "metadata" : null,
+        indent
+      });
+      continue;
+    }
+
+    const continuationMatch = raw.match(continuationPattern);
+    if (continuationMatch && currentPriority) {
+      const indent = continuationMatch[1] ?? "";
+      const owner = findStackEntry(todoStack, indent.length - 2, false);
+      lines.push({
+        raw,
+        priority: currentPriority,
+        todoId: owner?.id ?? null,
+        todoLinePart: owner ? "continuation" : null,
+        indent
+      });
+      continue;
+    }
+
+    lines.push({ raw, priority: currentPriority, todoId: null, todoLinePart: null, indent: "" });
   }
 
-  return { lines, todos };
+  return { lines, todos, reviews };
 }
 
 export function normalizeTrailingNewline(content: string): string {
@@ -143,12 +261,115 @@ export function createStableTodoId(priority: Priority, text: string, occurrence:
   )}`.slice(0, 16);
 }
 
+export function createTodoMetadataLine(metadata: TodoDateMetadata): string | null {
+  const normalizedMetadata = getTodoDateMetadata(metadata);
+  if (!hasTodoDateMetadata(normalizedMetadata)) {
+    return null;
+  }
+
+  return `<!-- todo-meta: ${JSON.stringify(normalizedMetadata)} -->`;
+}
+
+export function parseTodoMetadataLine(raw: string): TodoDateMetadata | null {
+  const metadataMatch = raw.match(metadataPattern);
+  if (!metadataMatch?.[2]) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(metadataMatch[2]) as Record<string, unknown>;
+    const metadata = normalizeTodoDateMetadata(parsed);
+    return hasTodoDateMetadata(metadata) ? metadata : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getTodoDateMetadata(metadata: TodoDateMetadata): TodoDateMetadata {
+  return normalizeTodoDateMetadata(metadata);
+}
+
+export function hasTodoDateMetadata(metadata: TodoDateMetadata): boolean {
+  return Boolean(metadata.createdAt || metadata.completedAt || metadata.dueDate);
+}
+
+export function createTodoReviewMetadataLine(review: TodoReviewRecord): string {
+  return `<!-- todo-review: ${JSON.stringify(normalizeTodoReviewRecord(review))} -->`;
+}
+
+export function parseTodoReviewMetadataLine(raw: string): TodoReviewRecord | null {
+  const match = raw.match(reviewMetadataPattern);
+  if (!match?.[1]) return null;
+  try {
+    return normalizeTodoReviewRecord(JSON.parse(match[1]) as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+function findStackEntry(
+  stack: TodoStackEntry[],
+  indentLength: number,
+  exact: boolean
+): TodoStackEntry | undefined {
+  for (let index = stack.length - 1; index >= 0; index -= 1) {
+    const entry = stack[index];
+    if (entry && (exact ? entry.indentLength === indentLength : entry.indentLength <= indentLength)) {
+      return entry;
+    }
+  }
+  return undefined;
+}
+
+function normalizeTodoDateMetadata(metadata: Record<string, unknown>): TodoDateMetadata {
+  const normalized: TodoDateMetadata = {};
+  const createdAt = normalizeDateTime(metadata.createdAt);
+  if (createdAt) normalized.createdAt = createdAt;
+  const dueDate = normalizeDate(metadata.dueDate);
+  if (dueDate) normalized.dueDate = dueDate;
+  const completedAt = normalizeDateTime(metadata.completedAt);
+  if (completedAt) normalized.completedAt = completedAt;
+  return normalized;
+}
+
+function normalizeTodoReviewRecord(review: Record<string, unknown>): TodoReviewRecord {
+  const id = normalizeNonEmptyString(review.id);
+  const startDate = normalizeDate(review.startDate);
+  const endDate = normalizeDate(review.endDate);
+  const content = normalizeNonEmptyString(review.content);
+  const prompt = normalizeNonEmptyString(review.prompt);
+  const createdAt = normalizeDateTime(review.createdAt);
+  if (!id || !startDate || !endDate || !content || !prompt || !createdAt) {
+    throw new Error("INVALID_TODO_REVIEW");
+  }
+  return { id, startDate, endDate, content, prompt, createdAt };
+}
+
+function normalizeNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function normalizeDate(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return datePattern.test(trimmed) ? trimmed : undefined;
+}
+
+function normalizeDateTime(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return dateTimePattern.test(trimmed) && !Number.isNaN(Date.parse(trimmed))
+    ? trimmed
+    : undefined;
+}
+
 function hashString(value: string, seed: number): string {
   let hash = seed >>> 0;
   for (let index = 0; index < value.length; index += 1) {
     hash ^= value.charCodeAt(index);
     hash = Math.imul(hash, 16777619);
   }
-
   return (hash >>> 0).toString(16).padStart(8, "0");
 }

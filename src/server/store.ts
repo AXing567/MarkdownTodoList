@@ -44,7 +44,9 @@ export class TodoStore {
 
     return this.enqueueWrite(async () => {
       const snapshot = await this.readSnapshot();
-      const nextSnapshot = applySyncOperations(snapshot, operations);
+      const nextSnapshot = applySyncOperations(snapshot, operations, {
+        tolerateMissingDelete: true
+      });
       await this.writeSnapshot(nextSnapshot);
       return {
         snapshot: nextSnapshot,

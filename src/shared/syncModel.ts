@@ -1,6 +1,7 @@
 import {
   normalizeTodoText,
   parseMarkdown,
+  parseTodoReviews,
   renderMarkdown
 } from "./markdownFormat";
 import {
@@ -12,11 +13,18 @@ import {
   type TodoListSummary
 } from "./todoTypes";
 
+type ApplySyncOperationOptions = {
+  tolerateMissingDelete?: boolean;
+};
+
 export type SyncModelErrorCode =
   | "EMPTY_LIST_NAME"
   | "EMPTY_TODO"
   | "LIST_NOT_FOUND"
   | "TODO_NOT_FOUND"
+  | "EMPTY_REVIEW"
+  | "EMPTY_AI_PROMPT"
+  | "INVALID_REVIEW_DATE"
   | "INVALID_MARKDOWN";
 
 export class SyncModelError extends Error {
@@ -35,7 +43,8 @@ export function createEmptySnapshot(): SyncServerSnapshot {
 
 export function applySyncOperation(
   snapshot: SyncServerSnapshot,
-  operation: SyncOperation
+  operation: SyncOperation,
+  options: ApplySyncOperationOptions = {}
 ): SyncServerSnapshot {
   const timestamp = operation.createdAt || new Date().toISOString();
   const version = snapshot.version + 1;
@@ -51,7 +60,8 @@ export function applySyncOperation(
         storage: "remote",
         updatedAt: timestamp,
         version,
-        todos: []
+        todos: [],
+        reviews: []
       });
       break;
     }
@@ -65,15 +75,28 @@ export function applySyncOperation(
     case "addTodo": {
       const list = requireList(lists, operation.payload.listId);
       const text = normalizeTodoTextForModel(operation.payload.text);
+      const parent = operation.payload.parentId
+        ? requireTodo(list, operation.payload.parentId)
+        : null;
+      if (parent && parent.priority !== operation.payload.priority) {
+        throw new SyncModelError("TODO_NOT_FOUND", "父待办与子待办必须属于同一优先级");
+      }
       const todo: TodoItem = {
         id: operation.payload.todoId,
         priority: operation.payload.priority,
         text,
         completed: false,
+        createdAt: operation.payload.createdAt ?? timestamp,
         updatedAt: timestamp,
         version
       };
-      list.todos = [...list.todos, todo];
+      if (operation.payload.dueDate) {
+        todo.dueDate = operation.payload.dueDate;
+      }
+      if (parent) {
+        todo.parentId = parent.id;
+      }
+      list.todos = insertTodoAfterFamily(list.todos, todo, parent?.id);
       touchList(list, timestamp, version);
       break;
     }
@@ -81,6 +104,11 @@ export function applySyncOperation(
       const list = requireList(lists, operation.payload.listId);
       const todo = requireTodo(list, operation.payload.todoId);
       todo.completed = operation.payload.completed;
+      if (operation.payload.completed) {
+        todo.completedAt = operation.payload.completedAt ?? timestamp;
+      } else {
+        delete todo.completedAt;
+      }
       touchTodo(todo, timestamp, version);
       touchList(list, timestamp, version);
       break;
@@ -89,14 +117,25 @@ export function applySyncOperation(
       const list = requireList(lists, operation.payload.listId);
       const todo = requireTodo(list, operation.payload.todoId);
       todo.text = normalizeTodoTextForModel(operation.payload.text);
+      if (operation.payload.dueDate !== undefined) {
+        if (operation.payload.dueDate) {
+          todo.dueDate = operation.payload.dueDate;
+        } else {
+          delete todo.dueDate;
+        }
+      }
       touchTodo(todo, timestamp, version);
       touchList(list, timestamp, version);
       break;
     }
     case "deleteTodo": {
       const list = requireList(lists, operation.payload.listId);
-      const nextTodos = list.todos.filter((todo) => todo.id !== operation.payload.todoId);
+      const idsToDelete = collectDescendantIds(list.todos, operation.payload.todoId);
+      const nextTodos = list.todos.filter((todo) => !idsToDelete.has(todo.id));
       if (nextTodos.length === list.todos.length) {
+        if (options.tolerateMissingDelete) {
+          break;
+        }
         throw new SyncModelError("TODO_NOT_FOUND", "待办不存在");
       }
       list.todos = nextTodos;
@@ -109,9 +148,39 @@ export function applySyncOperation(
       touchList(list, timestamp, version);
       break;
     }
+    case "saveReview": {
+      const list = requireList(lists, operation.payload.listId);
+      const startDate = normalizeReviewDate(operation.payload.startDate);
+      const endDate = normalizeReviewDate(operation.payload.endDate);
+      const content = normalizeReviewText(
+        operation.payload.content,
+        "EMPTY_REVIEW",
+        "复盘内容不能为空"
+      );
+      const prompt = normalizeReviewText(
+        operation.payload.prompt,
+        "EMPTY_AI_PROMPT",
+        "AI 提示词不能为空"
+      );
+      const review = {
+        id: operation.payload.reviewId,
+        startDate: startDate <= endDate ? startDate : endDate,
+        endDate: startDate <= endDate ? endDate : startDate,
+        content,
+        prompt,
+        createdAt: timestamp
+      };
+      list.reviews = [
+        review,
+        ...(list.reviews ?? []).filter((item) => item.id !== review.id)
+      ];
+      touchList(list, timestamp, version);
+      break;
+    }
     case "importMarkdown": {
       const name = normalizeListName(operation.payload.name);
       const todos = parseImportedMarkdown(operation.payload.markdown, timestamp, version);
+      const reviews = parseTodoReviews(operation.payload.markdown);
       upsertList(lists, {
         id: operation.payload.listId,
         name,
@@ -119,7 +188,8 @@ export function applySyncOperation(
         storage: "remote",
         updatedAt: timestamp,
         version,
-        todos
+        todos,
+        reviews
       });
       break;
     }
@@ -130,9 +200,13 @@ export function applySyncOperation(
 
 export function applySyncOperations(
   snapshot: SyncServerSnapshot,
-  operations: SyncOperation[]
+  operations: SyncOperation[],
+  options: ApplySyncOperationOptions = {}
 ): SyncServerSnapshot {
-  return operations.reduce(applySyncOperation, snapshot);
+  return operations.reduce(
+    (currentSnapshot, operation) => applySyncOperation(currentSnapshot, operation, options),
+    snapshot
+  );
 }
 
 export function createSummaryFromDocument(document: TodoListDocument): TodoListSummary {
@@ -152,7 +226,7 @@ export function createSummaryFromDocument(document: TodoListDocument): TodoListS
 export function exportListToMarkdown(document: TodoListDocument): ExportMarkdownResponse {
   return {
     fileName: `${createSafeFileBaseName(document.name)}.md`,
-    markdown: renderMarkdown(document.todos)
+    markdown: renderMarkdown(document.todos, document.reviews ?? [])
   };
 }
 
@@ -167,7 +241,8 @@ export function createClientId(prefix: string): string {
 function cloneList(list: TodoListDocument): TodoListDocument {
   return {
     ...list,
-    todos: list.todos.map((todo) => ({ ...todo }))
+    todos: list.todos.map((todo) => ({ ...todo })),
+    reviews: (list.reviews ?? []).map((review) => ({ ...review }))
   };
 }
 
@@ -210,18 +285,62 @@ function reorderTodos(
 
   const todo = todos.find((item) => item.id === todoId);
   const targetTodo = todos.find((item) => item.id === targetTodoId);
-  if (!todo || !targetTodo || todo.priority !== targetTodo.priority) {
+  if (
+    !todo ||
+    !targetTodo ||
+    todo.priority !== targetTodo.priority ||
+    todo.parentId !== targetTodo.parentId
+  ) {
     throw new SyncModelError("TODO_NOT_FOUND", "待办不存在");
   }
 
-  const nextTodos = todos.filter((item) => item.id !== todoId);
+  const movingIds = collectDescendantIds(todos, todoId);
+  const movingTodos = todos.filter((item) => movingIds.has(item.id));
+  const nextTodos = todos.filter((item) => !movingIds.has(item.id));
   const targetIndex = nextTodos.findIndex((item) => item.id === targetTodoId);
   if (targetIndex === -1) {
     throw new SyncModelError("TODO_NOT_FOUND", "待办不存在");
   }
 
-  nextTodos.splice(targetIndex, 0, todo);
+  nextTodos.splice(targetIndex, 0, ...movingTodos);
   return nextTodos;
+}
+
+function insertTodoAfterFamily(
+  todos: TodoItem[],
+  todo: TodoItem,
+  parentId?: string
+): TodoItem[] {
+  if (!parentId) {
+    return [...todos, todo];
+  }
+  const familyIds = collectDescendantIds(todos, parentId);
+  let insertAt = todos.length;
+  for (let index = todos.length - 1; index >= 0; index -= 1) {
+    const item = todos[index];
+    if (item && familyIds.has(item.id)) {
+      insertAt = index + 1;
+      break;
+    }
+  }
+  const nextTodos = [...todos];
+  nextTodos.splice(insertAt, 0, todo);
+  return nextTodos;
+}
+
+function collectDescendantIds(todos: TodoItem[], todoId: string): Set<string> {
+  const ids = new Set([todoId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const todo of todos) {
+      if (todo.parentId && ids.has(todo.parentId) && !ids.has(todo.id)) {
+        ids.add(todo.id);
+        changed = true;
+      }
+    }
+  }
+  return ids;
 }
 
 function parseImportedMarkdown(
@@ -265,6 +384,24 @@ function normalizeTodoTextForModel(text: string): string {
   } catch {
     throw new SyncModelError("EMPTY_TODO", "待办内容不能为空");
   }
+}
+
+function normalizeReviewDate(value: string): string {
+  const normalized = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
+    throw new SyncModelError("INVALID_REVIEW_DATE", "复盘日期格式不正确");
+  }
+  return normalized;
+}
+
+function normalizeReviewText(
+  value: string,
+  code: "EMPTY_REVIEW" | "EMPTY_AI_PROMPT",
+  message: string
+): string {
+  const normalized = value.trim();
+  if (!normalized) throw new SyncModelError(code, message);
+  return normalized;
 }
 
 function createSafeFileBaseName(name: string): string {

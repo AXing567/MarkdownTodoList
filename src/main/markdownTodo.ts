@@ -1,36 +1,63 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
-import { PRIORITIES, type Priority, type TodoItem } from "../shared/todoTypes";
+import {
+  createEmptyMarkdown,
+  createTodoMarkdownLines,
+  createTodoReviewMetadataLine,
+  getTodoDateMetadata,
+  normalizeTodoText,
+  normalizeTrailingNewline,
+  parseMarkdown,
+  parseMarkdownWithLines,
+  parseTodoReviewMetadataLine,
+  parseTodoReviews,
+  type ParsedLine
+} from "../shared/markdownFormat";
+import {
+  PRIORITIES,
+  type Priority,
+  type TodoDateMetadata,
+  type TodoItem,
+  type TodoReviewRecord
+} from "../shared/todoTypes";
 import { AppError } from "./errors";
 
-type ParsedLine = {
-  raw: string;
-  priority: Priority | null;
-  todoId: string | null;
-  todoLinePart: "task" | "continuation" | null;
-};
+const anyHeadingPattern = /^#{1,6}\s+/;
 
-type ParsedMarkdown = {
-  lines: ParsedLine[];
-  todos: TodoItem[];
-};
-
-const headingPattern = /^#\s+(P[0-2])\s*$/;
-const todoPattern = /^(\s*)-\s+\[([ xX])]\s+(.*)$/;
-const continuationPattern = /^ {2,}(.*)$/;
-
-export function createEmptyMarkdown(): string {
-  return PRIORITIES.map((priority) => `# ${priority}\n`).join("\n").trimEnd() + "\n";
-}
-
-export function parseMarkdown(content: string): TodoItem[] {
-  return parseMarkdownWithLines(content).todos;
-}
+export { createEmptyMarkdown, parseMarkdown };
 
 export async function readTodoFile(filePath: string): Promise<TodoItem[]> {
+  return parseMarkdown(await readFile(filePath, "utf8"));
+}
+
+export async function readTodoReviews(filePath: string): Promise<TodoReviewRecord[]> {
+  return parseTodoReviews(await readFile(filePath, "utf8"));
+}
+
+export async function saveTodoReviewToFile(
+  filePath: string,
+  review: TodoReviewRecord
+): Promise<TodoReviewRecord[]> {
   const content = await readFile(filePath, "utf8");
-  return parseMarkdown(content);
+  const reviews = [review, ...parseTodoReviews(content).filter((item) => item.id !== review.id)];
+  const lines = content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => !parseTodoReviewMetadataLine(line));
+  let reviewsHeadingIndex = lines.findIndex((line) => line.trim() === "# Reviews");
+  if (reviewsHeadingIndex < 0) {
+    while (lines.length > 0 && (lines.at(-1) ?? "").trim() === "") lines.pop();
+    lines.push("", "# Reviews");
+    reviewsHeadingIndex = lines.length - 1;
+  }
+  lines.splice(
+    reviewsHeadingIndex + 1,
+    0,
+    ...reviews.map((item) => createTodoReviewMetadataLine(item))
+  );
+  await writeFile(filePath, normalizeTrailingNewline(lines.join("\n")), "utf8");
+  return reviews;
 }
 
 export async function ensureTodoFile(filePath: string): Promise<void> {
@@ -40,11 +67,13 @@ export async function ensureTodoFile(filePath: string): Promise<void> {
 export async function addTodoToFile(
   filePath: string,
   priority: Priority,
-  text: string
+  text: string,
+  metadata: TodoDateMetadata = {},
+  parentId?: string
 ): Promise<TodoItem[]> {
-  const normalizedText = normalizeTodoText(text);
+  const normalizedText = normalizeText(text);
   const content = await readFile(filePath, "utf8").catch(() => createEmptyMarkdown());
-  const nextContent = insertTodo(content, priority, normalizedText);
+  const nextContent = insertTodo(content, priority, normalizedText, metadata, parentId);
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
@@ -52,30 +81,21 @@ export async function addTodoToFile(
 export async function setTodoCompletedInFile(
   filePath: string,
   todoId: string,
-  completed: boolean
+  completed: boolean,
+  completedAt?: string | null
 ): Promise<TodoItem[]> {
   const content = await readFile(filePath, "utf8");
   const parsed = parseMarkdownWithLines(content);
-  let changed = false;
-
-  const nextLines = parsed.lines.map((line) => {
-    if (line.todoId !== todoId) {
-      return line.raw;
-    }
-
-    if (line.todoLinePart === "continuation") {
-      return line.raw;
-    }
-
-    changed = true;
-    return line.raw.replace(todoPattern, `$1- [${completed ? "x" : " "}] $3`);
-  });
-
-  if (!changed) {
-    throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
+  const todo = requireTodo(parsed.todos, todoId);
+  const metadata = getTodoDateMetadata(todo);
+  if (completed) {
+    const nextCompletedAt = completedAt ?? todo.completedAt;
+    if (nextCompletedAt) metadata.completedAt = nextCompletedAt;
+  } else {
+    delete metadata.completedAt;
   }
 
-  const nextContent = normalizeTrailingNewline(nextLines.join("\n"));
+  const nextContent = replaceTodoBlock(parsed.lines, todo, completed, todo.text, metadata);
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
@@ -83,36 +103,20 @@ export async function setTodoCompletedInFile(
 export async function updateTodoTextInFile(
   filePath: string,
   todoId: string,
-  text: string
+  text: string,
+  dueDate?: string | null
 ): Promise<TodoItem[]> {
-  const normalizedText = normalizeTodoText(text);
+  const normalizedText = normalizeText(text);
   const content = await readFile(filePath, "utf8");
   const parsed = parseMarkdownWithLines(content);
-  let changed = false;
-
-  const nextLines = parsed.lines.flatMap((line) => {
-    if (line.todoId !== todoId) {
-      return [line.raw];
-    }
-
-    if (line.todoLinePart === "continuation") {
-      return [];
-    }
-
-    changed = true;
-    const todoMatch = line.raw.match(todoPattern);
-    if (!todoMatch) {
-      return [line.raw];
-    }
-
-    return createTodoMarkdownLines(todoMatch[2] ?? " ", normalizedText, todoMatch[1] ?? "");
-  });
-
-  if (!changed) {
-    throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
+  const todo = requireTodo(parsed.todos, todoId);
+  const metadata = getTodoDateMetadata(todo);
+  if (dueDate !== undefined) {
+    if (dueDate) metadata.dueDate = dueDate;
+    else delete metadata.dueDate;
   }
 
-  const nextContent = normalizeTrailingNewline(nextLines.join("\n"));
+  const nextContent = replaceTodoBlock(parsed.lines, todo, todo.completed, normalizedText, metadata);
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
@@ -120,23 +124,11 @@ export async function updateTodoTextInFile(
 export async function deleteTodoFromFile(filePath: string, todoId: string): Promise<TodoItem[]> {
   const content = await readFile(filePath, "utf8");
   const parsed = parseMarkdownWithLines(content);
-  let changed = false;
-
-  const nextLines = parsed.lines.flatMap((line) => {
-    if (line.todoId !== todoId) {
-      return [line.raw];
-    }
-
-    if (line.todoLinePart === "task") {
-      changed = true;
-    }
-    return [];
-  });
-
-  if (!changed) {
-    throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
-  }
-
+  requireTodo(parsed.todos, todoId);
+  const idsToDelete = collectDescendantIds(parsed.todos, todoId);
+  const nextLines = parsed.lines
+    .filter((line) => !line.todoId || !idsToDelete.has(line.todoId))
+    .map((line) => line.raw);
   const nextContent = normalizeTrailingNewline(nextLines.join("\n"));
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
@@ -147,134 +139,110 @@ export async function reorderTodoInFile(
   todoId: string,
   targetTodoId: string
 ): Promise<TodoItem[]> {
-  if (todoId === targetTodoId) {
-    return readTodoFile(filePath);
-  }
+  if (todoId === targetTodoId) return readTodoFile(filePath);
 
   const content = await readFile(filePath, "utf8");
   const parsed = parseMarkdownWithLines(content);
-  const todosById = new Map(parsed.todos.map((todo) => [todo.id, todo]));
-  const todo = todosById.get(todoId);
-  const targetTodo = todosById.get(targetTodoId);
-
-  if (!todo || !targetTodo || todo.priority !== targetTodo.priority) {
+  const todo = requireTodo(parsed.todos, todoId);
+  const targetTodo = requireTodo(parsed.todos, targetTodoId);
+  if (todo.priority !== targetTodo.priority || todo.parentId !== targetTodo.parentId) {
     throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
   }
 
-  const todoBlock = takeTodoBlock(parsed.lines, todoId);
-  const linesWithoutTodo = parsed.lines.filter((line) => line.todoId !== todoId);
+  const movingIds = collectDescendantIds(parsed.todos, todoId);
+  const todoBlock = parsed.lines
+    .filter((line) => line.todoId && movingIds.has(line.todoId))
+    .map((line) => line.raw);
+  const linesWithoutTodo = parsed.lines.filter(
+    (line) => !line.todoId || !movingIds.has(line.todoId)
+  );
   const targetIndex = linesWithoutTodo.findIndex(
     (line) => line.todoId === targetTodoId && line.todoLinePart === "task"
   );
-
-  if (targetIndex === -1) {
+  if (targetIndex < 0) {
     throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
   }
 
   const nextLines = linesWithoutTodo.map((line) => line.raw);
   nextLines.splice(targetIndex, 0, ...todoBlock);
-
   const nextContent = normalizeTrailingNewline(nextLines.join("\n"));
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
 
-export function deriveDefaultName(filePath: string): string {
-  return basename(filePath).replace(/\.md$/i, "");
+function replaceTodoBlock(
+  lines: ParsedLine[],
+  todo: TodoItem,
+  completed: boolean,
+  text: string,
+  metadata: TodoDateMetadata
+): string {
+  let replaced = false;
+  const nextLines = lines.flatMap((line) => {
+    if (line.todoId !== todo.id) return [line.raw];
+    if (line.todoLinePart !== "task") return [];
+    replaced = true;
+    return createTodoMarkdownLines(completed ? "x" : " ", text, line.indent, metadata);
+  });
+  if (!replaced) throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
+  return normalizeTrailingNewline(nextLines.join("\n"));
 }
 
-export function createListId(filePath: string): string {
-  return createHash("sha256").update(filePath).digest("hex").slice(0, 16);
-}
+function insertTodo(
+  content: string,
+  priority: Priority,
+  text: string,
+  metadata: TodoDateMetadata,
+  parentId?: string
+): string {
+  const normalizedContent = ensurePrioritySections(content);
+  const parsed = parseMarkdownWithLines(normalizedContent);
+  const nextLines = parsed.lines.map((line) => line.raw);
 
-function parseMarkdownWithLines(content: string): ParsedMarkdown {
-  const normalizedContent = content.replace(/\r\n/g, "\n");
-  const sourceLines = normalizedContent.split("\n");
-  const lines: ParsedLine[] = [];
-  const todos: TodoItem[] = [];
-  let currentPriority: Priority | null = null;
-  const occurrenceByStableKey = new Map<string, number>();
-
-  for (let index = 0; index < sourceLines.length; index += 1) {
-    const raw = sourceLines[index] ?? "";
-    const headingMatch = raw.match(headingPattern);
-    if (headingMatch?.[1] && isPriority(headingMatch[1])) {
-      currentPriority = headingMatch[1];
-      lines.push({ raw, priority: currentPriority, todoId: null, todoLinePart: null });
-      continue;
+  if (parentId) {
+    const parent = requireTodo(parsed.todos, parentId);
+    if (parent.priority !== priority) {
+      throw new AppError("TODO_NOT_FOUND", "父待办与子待办必须属于同一优先级。");
     }
-
-    const previousLine = lines.at(-1);
-    const continuationMatch = raw.match(continuationPattern);
-    if (continuationMatch && previousLine?.todoId && previousLine.priority === currentPriority) {
-      lines.push({
-        raw,
-        priority: currentPriority,
-        todoId: previousLine.todoId,
-        todoLinePart: "continuation"
-      });
-      continue;
-    }
-
-    const todoMatch = raw.match(todoPattern);
-    if (todoMatch && currentPriority) {
-      const completedMark = todoMatch[2] ?? " ";
-      const textLines = [todoMatch[3]?.trim() ?? ""];
-      for (let nextIndex = index + 1; nextIndex < sourceLines.length; nextIndex += 1) {
-        const nextRaw = sourceLines[nextIndex] ?? "";
-        const continuationMatch = nextRaw.match(continuationPattern);
-        if (!continuationMatch) {
-          break;
-        }
-
-        textLines.push(continuationMatch[1]?.trimEnd() ?? "");
+    const descendantIds = collectDescendantIds(parsed.todos, parentId);
+    let insertAt = -1;
+    for (let index = parsed.lines.length - 1; index >= 0; index -= 1) {
+      const line = parsed.lines[index];
+      if (line?.todoId && descendantIds.has(line.todoId)) {
+        insertAt = index + 1;
+        break;
       }
-      const text = textLines.join("\n");
-      const stableKey = `${currentPriority}:${text}`;
-      const occurrence = occurrenceByStableKey.get(stableKey) ?? 0;
-      occurrenceByStableKey.set(stableKey, occurrence + 1);
-      const todoId = createTodoId(currentPriority, text, occurrence);
-
-      todos.push({
-        id: todoId,
-        priority: currentPriority,
-        text,
-        completed: completedMark.toLowerCase() === "x"
-      });
-      lines.push({ raw, priority: currentPriority, todoId, todoLinePart: "task" });
-      continue;
     }
-
-    lines.push({ raw, priority: currentPriority, todoId: null, todoLinePart: null });
+    const parentTaskLine = parsed.lines.find(
+      (line) => line.todoId === parentId && line.todoLinePart === "task"
+    );
+    if (insertAt < 0 || !parentTaskLine) {
+      throw new AppError("TODO_NOT_FOUND", "没有找到父待办事项。");
+    }
+    nextLines.splice(
+      insertAt,
+      0,
+      ...createTodoMarkdownLines(" ", text, `${parentTaskLine.indent}  `, metadata)
+    );
+    return normalizeTrailingNewline(nextLines.join("\n"));
   }
 
-  return { lines, todos };
-}
-
-function insertTodo(content: string, priority: Priority, text: string): string {
-  const normalizedContent = ensurePrioritySections(content);
-  const lines = normalizedContent.replace(/\r\n/g, "\n").split("\n");
-  const headingIndex = lines.findIndex((line) => line.trim() === `# ${priority}`);
-
-  if (headingIndex === -1) {
+  const headingIndex = nextLines.findIndex((line) => line.trim() === `# ${priority}`);
+  if (headingIndex < 0) {
     throw new AppError("PRIORITY_SECTION_MISSING", `Markdown 缺少 # ${priority} 分区。`);
   }
-
-  let sectionEnd = lines.length;
-  for (let index = headingIndex + 1; index < lines.length; index += 1) {
-    if (headingPattern.test(lines[index] ?? "")) {
-      sectionEnd = index;
+  let insertAt = nextLines.length;
+  for (let index = headingIndex + 1; index < nextLines.length; index += 1) {
+    if (anyHeadingPattern.test(nextLines[index] ?? "")) {
+      insertAt = index;
       break;
     }
   }
-
-  let insertAt = sectionEnd;
-  while (insertAt > headingIndex + 1 && (lines[insertAt - 1] ?? "").trim() === "") {
+  while (insertAt > headingIndex + 1 && (nextLines[insertAt - 1] ?? "").trim() === "") {
     insertAt -= 1;
   }
-
-  lines.splice(insertAt, 0, ...createTodoMarkdownLines(" ", text));
-  return normalizeTrailingNewline(lines.join("\n"));
+  nextLines.splice(insertAt, 0, ...createTodoMarkdownLines(" ", text, "", metadata));
+  return normalizeTrailingNewline(nextLines.join("\n"));
 }
 
 function ensurePrioritySections(content: string): string {
@@ -283,60 +251,38 @@ function ensurePrioritySections(content: string): string {
   const missingSections = PRIORITIES.filter(
     (priority) => !existingLines.some((line) => line.trim() === `# ${priority}`)
   );
-
-  if (missingSections.length === 0) {
-    return normalizedContent;
-  }
-
+  if (missingSections.length === 0) return normalizedContent;
   const suffix = missingSections.map((priority) => `# ${priority}\n`).join("\n");
   return normalizeTrailingNewline(`${normalizedContent}\n${suffix}`);
 }
 
-function normalizeTodoText(text: string): string {
-  const normalized = text
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) => line.trim().replace(/\s+/g, " "))
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  if (!normalized) {
+function collectDescendantIds(todos: TodoItem[], todoId: string): Set<string> {
+  const ids = new Set([todoId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const todo of todos) {
+      if (todo.parentId && ids.has(todo.parentId) && !ids.has(todo.id)) {
+        ids.add(todo.id);
+        changed = true;
+      }
+    }
+  }
+  return ids;
+}
+
+function requireTodo(todos: TodoItem[], todoId: string): TodoItem {
+  const todo = todos.find((item) => item.id === todoId);
+  if (!todo) throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
+  return todo;
+}
+
+function normalizeText(text: string): string {
+  try {
+    return normalizeTodoText(text);
+  } catch {
     throw new AppError("EMPTY_TODO", "待办内容不能为空。");
   }
-
-  return normalized;
-}
-
-function createTodoId(priority: Priority, text: string, occurrence: number): string {
-  return createHash("sha256")
-    .update(`${priority}:${text}:${occurrence}`)
-    .digest("hex")
-    .slice(0, 16);
-}
-
-function normalizeTrailingNewline(content: string): string {
-  return content.replace(/\s*$/u, "\n");
-}
-
-function createTodoMarkdownLines(completedMark: string, text: string, indent = ""): string[] {
-  const [firstLine = "", ...restLines] = text.split("\n");
-  return [
-    `${indent}- [${completedMark}] ${firstLine}`,
-    ...restLines.map((line) => `${indent}  ${line}`)
-  ];
-}
-
-function takeTodoBlock(lines: ParsedLine[], todoId: string): string[] {
-  const block = lines.filter((line) => line.todoId === todoId).map((line) => line.raw);
-  if (block.length === 0) {
-    throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
-  }
-
-  return block;
-}
-
-function isPriority(value: string): value is Priority {
-  return PRIORITIES.includes(value as Priority);
 }
 
 export function createUntitledFileName(name: string): string {
@@ -349,11 +295,18 @@ export function createUntitledFileName(name: string): string {
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 80);
-
   return `${safeName || `todolist-${randomUUID().slice(0, 8)}`}.md`;
 }
 
 function isSafeFileNameChar(char: string): boolean {
   const forbiddenChars = new Set(["<", ">", ":", "\"", "/", "\\", "|", "?", "*"]);
   return !forbiddenChars.has(char) && char.charCodeAt(0) >= 32;
+}
+
+export function deriveDefaultName(filePath: string): string {
+  return basename(filePath, ".md");
+}
+
+export function createListId(filePath: string): string {
+  return createHash("sha256").update(filePath).digest("hex").slice(0, 16);
 }

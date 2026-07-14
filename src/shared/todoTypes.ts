@@ -2,8 +2,15 @@ export const PRIORITIES = ["P0", "P1", "P2"] as const;
 
 export type Priority = (typeof PRIORITIES)[number];
 
-export type TodoItem = {
+export type TodoDateMetadata = {
+  createdAt?: string;
+  completedAt?: string;
+  dueDate?: string;
+};
+
+export type TodoItem = TodoDateMetadata & {
   id: string;
+  parentId?: string;
   priority: Priority;
   text: string;
   completed: boolean;
@@ -22,6 +29,16 @@ export type TodoListSummary = {
 
 export type TodoListDocument = TodoListSummary & {
   todos: TodoItem[];
+  reviews?: TodoReviewRecord[];
+};
+
+export type TodoReviewRecord = {
+  id: string;
+  startDate: string;
+  endDate: string;
+  content: string;
+  prompt: string;
+  createdAt: string;
 };
 
 export type CreateTodoListRequest = {
@@ -35,18 +52,23 @@ export type AddTodoRequest = {
   todoId?: string;
   priority: Priority;
   text: string;
+  createdAt?: string;
+  dueDate?: string;
+  parentId?: string;
 };
 
 export type ToggleTodoRequest = {
   listId: string;
   todoId: string;
   completed: boolean;
+  completedAt?: string | null;
 };
 
 export type UpdateTodoRequest = {
   listId: string;
   todoId: string;
   text: string;
+  dueDate?: string | null;
 };
 
 export type DeleteTodoRequest = {
@@ -58,6 +80,16 @@ export type ReorderTodoRequest = {
   listId: string;
   todoId: string;
   targetTodoId: string;
+};
+
+export type SaveTodoReviewRequest = {
+  listId: string;
+  reviewId?: string;
+  startDate: string;
+  endDate: string;
+  content: string;
+  prompt: string;
+  createdAt?: string;
 };
 
 export type ImportMarkdownRequest = {
@@ -121,6 +153,9 @@ export type AddTodoOperation = {
     todoId: string;
     priority: Priority;
     text: string;
+    createdAt?: string;
+    dueDate?: string;
+    parentId?: string;
   };
 };
 
@@ -132,6 +167,7 @@ export type ToggleTodoOperation = {
     listId: string;
     todoId: string;
     completed: boolean;
+    completedAt?: string | null;
   };
 };
 
@@ -143,6 +179,7 @@ export type UpdateTodoOperation = {
     listId: string;
     todoId: string;
     text: string;
+    dueDate?: string | null;
   };
 };
 
@@ -178,6 +215,20 @@ export type ImportMarkdownOperation = {
   };
 };
 
+export type SaveReviewOperation = {
+  id: string;
+  type: "saveReview";
+  createdAt: string;
+  payload: {
+    listId: string;
+    reviewId: string;
+    startDate: string;
+    endDate: string;
+    content: string;
+    prompt: string;
+  };
+};
+
 export type SyncOperation =
   | CreateListOperation
   | RemoveListOperation
@@ -186,6 +237,7 @@ export type SyncOperation =
   | UpdateTodoOperation
   | DeleteTodoOperation
   | ReorderTodoOperation
+  | SaveReviewOperation
   | ImportMarkdownOperation;
 
 export type SyncOperationRequest = {
@@ -202,6 +254,7 @@ export type TodoApi = {
   updateTodo: (request: UpdateTodoRequest) => Promise<TodoListDocument>;
   deleteTodo: (request: DeleteTodoRequest) => Promise<TodoListDocument>;
   reorderTodo: (request: ReorderTodoRequest) => Promise<TodoListDocument>;
+  saveReview: (request: SaveTodoReviewRequest) => Promise<TodoListDocument>;
   removeTodoList: (listId: string) => Promise<TodoListSummary[]>;
   revealFile: (listId: string) => Promise<void>;
   importMarkdown?: (request: ImportMarkdownRequest) => Promise<TodoListDocument>;

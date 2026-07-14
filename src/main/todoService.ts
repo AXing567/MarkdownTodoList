@@ -1,4 +1,5 @@
 import { dialog, shell } from "electron";
+import { randomUUID } from "node:crypto";
 import { access, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -8,8 +9,11 @@ import {
   type ExportMarkdownResponse,
   type ReorderTodoRequest,
   type SaveMarkdownToLocalRequest,
+  type SaveTodoReviewRequest,
+  type TodoDateMetadata,
   type TodoListDocument,
   type TodoListSummary,
+  type TodoReviewRecord,
   type ToggleTodoRequest,
   type UpdateTodoRequest
 } from "../shared/todoTypes";
@@ -22,7 +26,9 @@ import {
   deleteTodoFromFile,
   deriveDefaultName,
   readTodoFile,
+  readTodoReviews,
   reorderTodoInFile,
+  saveTodoReviewToFile,
   setTodoCompletedInFile,
   updateTodoTextInFile
 } from "./markdownTodo";
@@ -92,47 +98,89 @@ export async function openTodoList(): Promise<TodoListDocument | null> {
 
 export async function readTodoList(listId: string): Promise<TodoListDocument> {
   const summary = await requireList(listId);
-  const todos = await readTodoFile(summary.filePath);
-  return { ...summary, todos };
+  return readDocument(summary);
 }
 
 export async function addTodo(request: AddTodoRequest): Promise<TodoListDocument> {
   const summary = await requireList(request.listId);
-  const todos = await addTodoToFile(summary.filePath, request.priority, request.text);
+  const metadata: TodoDateMetadata = { createdAt: request.createdAt ?? new Date().toISOString() };
+  if (request.dueDate) {
+    metadata.dueDate = request.dueDate;
+  }
+  const todos = await addTodoToFile(
+    summary.filePath,
+    request.priority,
+    request.text,
+    metadata,
+    request.parentId
+  );
   const updatedSummary = await touchSummary(summary);
-  return { ...updatedSummary, todos };
+  return readDocument(updatedSummary, todos);
 }
 
 export async function toggleTodo(request: ToggleTodoRequest): Promise<TodoListDocument> {
   const summary = await requireList(request.listId);
+  const completedAt = request.completed
+    ? request.completedAt ?? new Date().toISOString()
+    : null;
   const todos = await setTodoCompletedInFile(
     summary.filePath,
     request.todoId,
-    request.completed
+    request.completed,
+    completedAt
   );
   const updatedSummary = await touchSummary(summary);
-  return { ...updatedSummary, todos };
+  return readDocument(updatedSummary, todos);
 }
 
 export async function updateTodo(request: UpdateTodoRequest): Promise<TodoListDocument> {
   const summary = await requireList(request.listId);
-  const todos = await updateTodoTextInFile(summary.filePath, request.todoId, request.text);
+  const todos = await updateTodoTextInFile(
+    summary.filePath,
+    request.todoId,
+    request.text,
+    request.dueDate
+  );
   const updatedSummary = await touchSummary(summary);
-  return { ...updatedSummary, todos };
+  return readDocument(updatedSummary, todos);
 }
 
 export async function deleteTodo(request: DeleteTodoRequest): Promise<TodoListDocument> {
   const summary = await requireList(request.listId);
   const todos = await deleteTodoFromFile(summary.filePath, request.todoId);
   const updatedSummary = await touchSummary(summary);
-  return { ...updatedSummary, todos };
+  return readDocument(updatedSummary, todos);
 }
 
 export async function reorderTodo(request: ReorderTodoRequest): Promise<TodoListDocument> {
   const summary = await requireList(request.listId);
   const todos = await reorderTodoInFile(summary.filePath, request.todoId, request.targetTodoId);
   const updatedSummary = await touchSummary(summary);
-  return { ...updatedSummary, todos };
+  return readDocument(updatedSummary, todos);
+}
+
+export async function saveReview(request: SaveTodoReviewRequest): Promise<TodoListDocument> {
+  const summary = await requireList(request.listId);
+  const startDate = normalizeReviewDate(request.startDate);
+  const endDate = normalizeReviewDate(request.endDate);
+  const content = normalizeReviewText(request.content, "EMPTY_REVIEW", "复盘内容不能为空。");
+  const prompt = normalizeReviewText(
+    request.prompt,
+    "EMPTY_AI_PROMPT",
+    "AI 提示词不能为空。"
+  );
+  const review: TodoReviewRecord = {
+    id: request.reviewId ?? randomUUID(),
+    startDate: startDate <= endDate ? startDate : endDate,
+    endDate: startDate <= endDate ? endDate : startDate,
+    content,
+    prompt,
+    createdAt: request.createdAt ?? new Date().toISOString()
+  };
+  const reviews = await saveTodoReviewToFile(summary.filePath, review);
+  const updatedSummary = await touchSummary(summary);
+  const todos = await readTodoFile(summary.filePath);
+  return { ...updatedSummary, todos, reviews };
 }
 
 export async function revealFile(listId: string): Promise<void> {
@@ -205,8 +253,18 @@ async function chooseExternalMarkdownPath(name: string): Promise<string | null> 
 
 async function registerAndRead(summary: TodoListSummary): Promise<TodoListDocument> {
   await upsertList(getRegistryPath(), summary);
-  const todos = await readTodoFile(summary.filePath);
-  return { ...summary, todos };
+  return readDocument(summary);
+}
+
+async function readDocument(
+  summary: TodoListSummary,
+  todos?: TodoListDocument["todos"]
+): Promise<TodoListDocument> {
+  const [documentTodos, reviews] = await Promise.all([
+    todos ? Promise.resolve(todos) : readTodoFile(summary.filePath),
+    readTodoReviews(summary.filePath)
+  ]);
+  return { ...summary, todos: documentTodos, reviews };
 }
 
 async function requireList(listId: string): Promise<TodoListSummary> {
@@ -234,6 +292,20 @@ function normalizeListName(name: string): string {
     throw new AppError("EMPTY_LIST_NAME", "TodoList 名称不能为空。");
   }
 
+  return normalized;
+}
+
+function normalizeReviewDate(value: string): string {
+  const normalized = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
+    throw new AppError("INVALID_REVIEW_DATE", "复盘日期格式不正确。");
+  }
+  return normalized;
+}
+
+function normalizeReviewText(value: string, code: string, message: string): string {
+  const normalized = value.trim();
+  if (!normalized) throw new AppError(code, message);
   return normalized;
 }
 
