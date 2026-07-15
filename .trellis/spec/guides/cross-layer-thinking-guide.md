@@ -45,6 +45,8 @@ For each boundary:
 - What is the exact input format?
 - What is the exact output format?
 - What errors can occur?
+- Can producers and consumers be deployed independently? If so, how is support
+  negotiated before a new field is written?
 
 ---
 
@@ -77,6 +79,9 @@ Before implementation:
 - [ ] Identified all layer boundaries
 - [ ] Defined format at each boundary
 - [ ] Decided where validation happens
+- [ ] Added capability negotiation for independently deployed clients and servers
+- [ ] Separated durable writes from optional platform side effects so permission
+      or delivery failures cannot discard already valid user data
 
 After implementation:
 - [ ] Tested with edge cases (null, empty, invalid)

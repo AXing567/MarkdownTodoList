@@ -3,7 +3,8 @@ import type { TodoItem } from "../../shared/todoTypes";
 import {
   createTodoReviewSummary,
   filterTodoHierarchy,
-  matchesDateFilter
+  matchesDateFilter,
+  searchTodoHierarchy
 } from "./dateReview";
 
 const todos: TodoItem[] = [
@@ -32,6 +33,85 @@ describe("dateReview", () => {
         end: "2026-07-13"
       }).map((todo) => todo.id)
     ).toEqual(["parent", "child"]);
+  });
+
+  it("reveals completed children for only the selected parent", () => {
+    const nestedTodos: TodoItem[] = [
+      { id: "parent-a", priority: "P0", text: "Parent A", completed: false },
+      {
+        id: "done-a",
+        parentId: "parent-a",
+        priority: "P0",
+        text: "Done A",
+        completed: true
+      },
+      { id: "parent-b", priority: "P0", text: "Parent B", completed: false },
+      {
+        id: "done-b",
+        parentId: "parent-b",
+        priority: "P0",
+        text: "Done B",
+        completed: true
+      }
+    ];
+
+    expect(filterTodoHierarchy(nestedTodos, "all", false).map((todo) => todo.id)).toEqual([
+      "parent-a",
+      "parent-b"
+    ]);
+    expect(
+      filterTodoHierarchy(
+        nestedTodos,
+        "all",
+        false,
+        new Set(),
+        { start: "2026-07-15", end: "2026-07-15" },
+        new Set(["parent-a"])
+      ).map((todo) => todo.id)
+    ).toEqual(["parent-a", "done-a", "parent-b"]);
+  });
+
+  it("searches all completion states and keeps parent context for child matches", () => {
+    const searchableTodos: TodoItem[] = [
+      { id: "parent", priority: "P0", text: "Release plan", completed: false },
+      {
+        id: "child",
+        parentId: "parent",
+        priority: "P0",
+        text: "Verify PORTABLE build",
+        completed: true
+      },
+      {
+        id: "unrelated",
+        priority: "P1",
+        text: "Write weekly review",
+        completed: false
+      }
+    ];
+
+    const result = searchTodoHierarchy(searchableTodos, "portable");
+
+    expect(result.todos.map((todo) => todo.id)).toEqual(["parent", "child"]);
+    expect([...result.matchingIds]).toEqual(["child"]);
+  });
+
+  it("does not include unrelated descendants when only a parent matches", () => {
+    const result = searchTodoHierarchy(
+      [
+        { id: "parent", priority: "P0", text: "Release plan", completed: false },
+        {
+          id: "child",
+          parentId: "parent",
+          priority: "P0",
+          text: "Unrelated child",
+          completed: false
+        }
+      ],
+      "release"
+    );
+
+    expect(result.todos.map((todo) => todo.id)).toEqual(["parent"]);
+    expect(searchTodoHierarchy(todos, "   ").todos).toEqual([]);
   });
 
   it("normalizes a reversed custom date range", () => {

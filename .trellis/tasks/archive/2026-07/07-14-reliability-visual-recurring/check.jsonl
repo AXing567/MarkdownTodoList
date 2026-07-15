@@ -1,0 +1,9 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Backend validation checklist"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Frontend validation checklist"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Cross-layer contract validation"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Persistence and backup validation"}
+{"file": "src/shared/markdownFormat.test.ts", "reason": "Markdown regression patterns"}
+{"file": "src/shared/syncModel.test.ts", "reason": "Remote recurrence regression patterns"}
+{"file": "src/renderer/src/remoteTodoApi.test.ts", "reason": "Remote API regression patterns"}

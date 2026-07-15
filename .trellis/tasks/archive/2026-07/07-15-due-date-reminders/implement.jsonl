@@ -1,0 +1,12 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Reminder Markdown, sync, recurrence, and backup persistence contracts"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Reminder validation and IPC error behavior"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Backend test and quality requirements"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Reminder edit controls and accessibility"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Notification reconciliation and renderer state"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Cross-layer reminder payloads and capability negotiation"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Renderer checks and API boundaries"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Reminder data flow across renderer, Android, Markdown, and VPS"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Shared reminder validation and scheduling helpers"}

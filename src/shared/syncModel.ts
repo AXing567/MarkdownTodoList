@@ -12,6 +12,11 @@ import {
   type TodoListDocument,
   type TodoListSummary
 } from "./todoTypes";
+import {
+  createNextRecurringMetadata,
+  normalizeTodoRecurrence
+} from "./recurrence";
+import { normalizeTodoReminder } from "./reminder";
 
 type ApplySyncOperationOptions = {
   tolerateMissingDelete?: boolean;
@@ -25,6 +30,9 @@ export type SyncModelErrorCode =
   | "EMPTY_REVIEW"
   | "EMPTY_AI_PROMPT"
   | "INVALID_REVIEW_DATE"
+  | "INVALID_RECURRENCE"
+  | "INVALID_REMINDER"
+  | "BACKUP_NOT_FOUND"
   | "INVALID_MARKDOWN";
 
 export class SyncModelError extends Error {
@@ -93,6 +101,26 @@ export function applySyncOperation(
       if (operation.payload.dueDate) {
         todo.dueDate = operation.payload.dueDate;
       }
+      if (operation.payload.recurrence) {
+        const recurrence = normalizeTodoRecurrence(operation.payload.recurrence);
+        if (!recurrence) {
+          throw new SyncModelError("INVALID_RECURRENCE", "重复规则无效");
+        }
+        todo.recurrence = recurrence;
+      }
+      if (operation.payload.recurrenceKey) {
+        todo.recurrenceKey = operation.payload.recurrenceKey;
+      }
+      if (operation.payload.reminder) {
+        if (!todo.dueDate) {
+          throw new SyncModelError("INVALID_REMINDER", "请先设置截止日期");
+        }
+        const reminder = normalizeTodoReminder(operation.payload.reminder);
+        if (!reminder) {
+          throw new SyncModelError("INVALID_REMINDER", "提醒规则无效");
+        }
+        todo.reminder = reminder;
+      }
       if (parent) {
         todo.parentId = parent.id;
       }
@@ -103,13 +131,30 @@ export function applySyncOperation(
     case "toggleTodo": {
       const list = requireList(lists, operation.payload.listId);
       const todo = requireTodo(list, operation.payload.todoId);
+      const wasCompleted = todo.completed;
       todo.completed = operation.payload.completed;
       if (operation.payload.completed) {
-        todo.completedAt = operation.payload.completedAt ?? timestamp;
+        todo.completedAt = todo.completedAt ?? operation.payload.completedAt ?? timestamp;
       } else {
         delete todo.completedAt;
       }
       touchTodo(todo, timestamp, version);
+      if (operation.payload.completed && !wasCompleted && todo.completedAt) {
+        const metadata = createNextRecurringMetadata(todo, todo.completedAt);
+        if (metadata?.recurrenceKey && !list.todos.some((item) => item.recurrenceKey === metadata.recurrenceKey)) {
+          const nextTodo: TodoItem = {
+            id: createRecurringTodoId(todo.id, todo.completedAt),
+            priority: todo.priority,
+            text: todo.text,
+            completed: false,
+            ...metadata,
+            updatedAt: timestamp,
+            version
+          };
+          if (todo.parentId) nextTodo.parentId = todo.parentId;
+          list.todos = insertTodoAfterFamily(list.todos, nextTodo, todo.parentId);
+        }
+      }
       touchList(list, timestamp, version);
       break;
     }
@@ -122,6 +167,32 @@ export function applySyncOperation(
           todo.dueDate = operation.payload.dueDate;
         } else {
           delete todo.dueDate;
+          delete todo.reminder;
+        }
+      }
+      if (operation.payload.recurrence !== undefined) {
+        if (operation.payload.recurrence === null) {
+          delete todo.recurrence;
+        } else {
+          const recurrence = normalizeTodoRecurrence(operation.payload.recurrence);
+          if (!recurrence) {
+            throw new SyncModelError("INVALID_RECURRENCE", "重复规则无效");
+          }
+          todo.recurrence = recurrence;
+        }
+      }
+      if (operation.payload.reminder !== undefined) {
+        if (operation.payload.reminder === null) {
+          delete todo.reminder;
+        } else {
+          if (!todo.dueDate) {
+            throw new SyncModelError("INVALID_REMINDER", "请先设置截止日期");
+          }
+          const reminder = normalizeTodoReminder(operation.payload.reminder);
+          if (!reminder) {
+            throw new SyncModelError("INVALID_REMINDER", "提醒规则无效");
+          }
+          todo.reminder = reminder;
         }
       }
       touchTodo(todo, timestamp, version);
@@ -416,6 +487,10 @@ function createSafeFileBaseName(name: string): string {
     .slice(0, 80);
 
   return safeName || "todolist";
+}
+
+function createRecurringTodoId(todoId: string, completedAt: string): string {
+  return `recurring-${todoId}-${completedAt.replace(/\D/gu, "")}`;
 }
 
 function isSafeFileNameChar(char: string): boolean {

@@ -1,6 +1,6 @@
 {
   "name": "markdown-todolist",
-  "version": "0.2.0",
+  "version": "0.5.1",
   "description": "A local Markdown-backed TodoList app.",
   "main": "./out/main/index.js",
   "private": true,
@@ -46,6 +46,7 @@
     }
   },
   "dependencies": {
+    "date-fns": "^4.4.0",
     "lucide-react": "^1.17.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
@@ -55,6 +56,7 @@
     "@capacitor/android": "^8.4.0",
     "@capacitor/cli": "^8.4.0",
     "@capacitor/core": "^8.4.0",
+    "@capacitor/local-notifications": "^8.2.0",
     "@eslint/js": "^10.0.1",
     "@swc/core": "^1.15.40",
     "@types/node": "^25.9.1",

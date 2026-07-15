@@ -1,11 +1,30 @@
 export const PRIORITIES = ["P0", "P1", "P2"] as const;
+export const APP_VERSION = "0.5.1";
+export const TODO_REMINDER_OFFSETS = [0, 1, 3] as const;
 
 export type Priority = (typeof PRIORITIES)[number];
+
+export type TodoRecurrenceUnit = "day" | "week" | "month";
+
+export type TodoRecurrence = {
+  unit: TodoRecurrenceUnit;
+  interval: number;
+};
+
+export type TodoReminderOffsetDays = (typeof TODO_REMINDER_OFFSETS)[number];
+
+export type TodoReminder = {
+  offsetDays: TodoReminderOffsetDays;
+  time: string;
+};
 
 export type TodoDateMetadata = {
   createdAt?: string;
   completedAt?: string;
   dueDate?: string;
+  recurrence?: TodoRecurrence;
+  recurrenceKey?: string;
+  reminder?: TodoReminder;
 };
 
 export type TodoItem = TodoDateMetadata & {
@@ -55,6 +74,9 @@ export type AddTodoRequest = {
   createdAt?: string;
   dueDate?: string;
   parentId?: string;
+  recurrence?: TodoRecurrence;
+  recurrenceKey?: string;
+  reminder?: TodoReminder;
 };
 
 export type ToggleTodoRequest = {
@@ -69,6 +91,8 @@ export type UpdateTodoRequest = {
   todoId: string;
   text: string;
   dueDate?: string | null;
+  recurrence?: TodoRecurrence | null;
+  reminder?: TodoReminder | null;
 };
 
 export type DeleteTodoRequest = {
@@ -119,6 +143,11 @@ export type SyncStatus = {
   connected: boolean;
   pendingOperations: number;
   message: string;
+  clientVersion?: string;
+  serverVersion?: string;
+  protocolVersion?: number;
+  lastSyncedAt?: string;
+  lastError?: string;
 };
 
 export type TodoChangeEvent = {
@@ -156,6 +185,9 @@ export type AddTodoOperation = {
     createdAt?: string;
     dueDate?: string;
     parentId?: string;
+    recurrence?: TodoRecurrence;
+    recurrenceKey?: string;
+    reminder?: TodoReminder;
   };
 };
 
@@ -180,6 +212,8 @@ export type UpdateTodoOperation = {
     todoId: string;
     text: string;
     dueDate?: string | null;
+    recurrence?: TodoRecurrence | null;
+    reminder?: TodoReminder | null;
   };
 };
 
@@ -262,6 +296,10 @@ export type TodoApi = {
   saveMarkdownToLocal?: (request: SaveMarkdownToLocalRequest) => Promise<TodoListDocument>;
   getSyncStatus?: () => SyncStatus;
   subscribeToChanges?: (listener: (event: TodoChangeEvent) => void) => () => void;
+  retrySync?: () => Promise<void>;
+  listBackups?: () => Promise<SyncBackupSummary[]>;
+  downloadBackup?: (backupId: string) => Promise<SyncBackupRecord>;
+  restoreBackup?: (backupId: string) => Promise<SyncBackupRestoreResponse>;
 };
 
 export type ApiErrorPayload = {
@@ -272,6 +310,38 @@ export type ApiErrorPayload = {
 export type SyncServerSnapshot = {
   version: number;
   lists: TodoListDocument[];
+};
+
+export type SyncServerCapabilities = {
+  protocolVersion: number;
+  serverVersion: string;
+  features: {
+    nestedTodos: boolean;
+    backups: boolean;
+    recurringTodos: boolean;
+    dueDateReminders: boolean;
+  };
+};
+
+export type SyncBackupReason = "pre-write" | "daily" | "pre-restore";
+
+export type SyncBackupSummary = {
+  id: string;
+  createdAt: string;
+  reason: SyncBackupReason;
+  snapshotVersion: number;
+  size: number;
+};
+
+export type SyncBackupRecord = Omit<SyncBackupSummary, "size"> & {
+  formatVersion: 1;
+  snapshot: SyncServerSnapshot;
+};
+
+export type SyncBackupRestoreResponse = {
+  snapshot: SyncServerSnapshot;
+  restoredBackupId: string;
+  safetyBackupId: string;
 };
 
 export type SyncOperationResponse = {

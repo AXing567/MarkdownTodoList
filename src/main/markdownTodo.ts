@@ -15,10 +15,16 @@ import {
   type ParsedLine
 } from "../shared/markdownFormat";
 import {
+  createNextRecurringMetadata,
+  normalizeTodoRecurrence
+} from "../shared/recurrence";
+import {
   PRIORITIES,
   type Priority,
   type TodoDateMetadata,
   type TodoItem,
+  type TodoReminder,
+  type TodoRecurrence,
   type TodoReviewRecord
 } from "../shared/todoTypes";
 import { AppError } from "./errors";
@@ -72,8 +78,15 @@ export async function addTodoToFile(
   parentId?: string
 ): Promise<TodoItem[]> {
   const normalizedText = normalizeText(text);
+  const normalizedMetadata = getTodoDateMetadata(metadata);
+  if (metadata.recurrence && !normalizedMetadata.recurrence) {
+    throw new AppError("INVALID_RECURRENCE", "重复规则无效。");
+  }
+  if (metadata.reminder && !normalizedMetadata.reminder) {
+    throw new AppError("INVALID_REMINDER", "提醒规则无效。");
+  }
   const content = await readFile(filePath, "utf8").catch(() => createEmptyMarkdown());
-  const nextContent = insertTodo(content, priority, normalizedText, metadata, parentId);
+  const nextContent = insertTodo(content, priority, normalizedText, normalizedMetadata, parentId);
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
@@ -87,6 +100,7 @@ export async function setTodoCompletedInFile(
   const content = await readFile(filePath, "utf8");
   const parsed = parseMarkdownWithLines(content);
   const todo = requireTodo(parsed.todos, todoId);
+  const wasCompleted = todo.completed;
   const metadata = getTodoDateMetadata(todo);
   if (completed) {
     const nextCompletedAt = completedAt ?? todo.completedAt;
@@ -95,7 +109,22 @@ export async function setTodoCompletedInFile(
     delete metadata.completedAt;
   }
 
-  const nextContent = replaceTodoBlock(parsed.lines, todo, completed, todo.text, metadata);
+  let nextContent = replaceTodoBlock(parsed.lines, todo, completed, todo.text, metadata);
+  if (completed && !wasCompleted && metadata.completedAt) {
+    const nextMetadata = createNextRecurringMetadata(todo, metadata.completedAt);
+    if (
+      nextMetadata?.recurrenceKey &&
+      !parseMarkdown(nextContent).some((item) => item.recurrenceKey === nextMetadata.recurrenceKey)
+    ) {
+      nextContent = insertTodo(
+        nextContent,
+        todo.priority,
+        todo.text,
+        nextMetadata,
+        todo.parentId
+      );
+    }
+  }
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
@@ -104,7 +133,9 @@ export async function updateTodoTextInFile(
   filePath: string,
   todoId: string,
   text: string,
-  dueDate?: string | null
+  dueDate?: string | null,
+  recurrence?: TodoRecurrence | null,
+  reminder?: TodoReminder | null
 ): Promise<TodoItem[]> {
   const normalizedText = normalizeText(text);
   const content = await readFile(filePath, "utf8");
@@ -113,7 +144,38 @@ export async function updateTodoTextInFile(
   const metadata = getTodoDateMetadata(todo);
   if (dueDate !== undefined) {
     if (dueDate) metadata.dueDate = dueDate;
-    else delete metadata.dueDate;
+    else {
+      delete metadata.dueDate;
+      delete metadata.reminder;
+    }
+  }
+  if (recurrence !== undefined) {
+    if (recurrence === null) {
+      delete metadata.recurrence;
+    } else {
+      const normalizedRecurrence = normalizeTodoRecurrence(recurrence);
+      if (!normalizedRecurrence) {
+        throw new AppError("INVALID_RECURRENCE", "重复规则无效。");
+      }
+      metadata.recurrence = normalizedRecurrence;
+    }
+  }
+  if (reminder !== undefined) {
+    if (reminder === null) {
+      delete metadata.reminder;
+    } else {
+      if (!metadata.dueDate) {
+        throw new AppError("INVALID_REMINDER", "请先设置截止日期。");
+      }
+      const normalizedReminder = getTodoDateMetadata({
+        dueDate: metadata.dueDate,
+        reminder
+      }).reminder;
+      if (!normalizedReminder) {
+        throw new AppError("INVALID_REMINDER", "提醒规则无效。");
+      }
+      metadata.reminder = normalizedReminder;
+    }
   }
 
   const nextContent = replaceTodoBlock(parsed.lines, todo, todo.completed, normalizedText, metadata);

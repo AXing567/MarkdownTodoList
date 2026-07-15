@@ -1,0 +1,16 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Backup storage and recurring Markdown persistence"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Restore and backup API failures"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Settings and workspace redesign"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Sync diagnostics and restore refresh behavior"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Cross-layer sync, backup, and recurrence contracts"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Server-client-data flow verification"}
+{"file": "src/shared/todoTypes.ts", "reason": "Shared API and recurrence types"}
+{"file": "src/shared/markdownFormat.ts", "reason": "Todo metadata persistence"}
+{"file": "src/server/store.ts", "reason": "Serialized snapshot writes and backup ownership"}
+{"file": "src/server/index.ts", "reason": "Authenticated sync routes"}
+{"file": "src/renderer/src/remoteTodoApi.ts", "reason": "Remote diagnostics and backup client"}
+{"file": "src/renderer/src/App.tsx", "reason": "Workspace and settings UI"}
+{"file": "src/renderer/src/styles.css", "reason": "Existing responsive visual system"}

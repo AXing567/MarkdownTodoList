@@ -22,6 +22,134 @@ afterEach(async () => {
 });
 
 describe("markdownTodo", () => {
+  it("creates exactly one next occurrence when a recurring todo is completed", async () => {
+    const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
+    const [todo] = await addTodoToFile(filePath, "P0", "Daily standup", {
+      createdAt: "2026-07-01T08:00:00.000Z",
+      dueDate: "2026-07-01",
+      recurrence: { unit: "day", interval: 1 },
+      reminder: { offsetDays: 0, time: "09:00" }
+    });
+    if (!todo) throw new Error("Expected recurring todo");
+
+    const completedAt = "2026-07-14T08:00:00.000Z";
+    const firstResult = await setTodoCompletedInFile(filePath, todo.id, true, completedAt);
+    const secondResult = await setTodoCompletedInFile(filePath, todo.id, true, completedAt);
+
+    expect(firstResult).toHaveLength(2);
+    expect(secondResult).toHaveLength(2);
+    expect(secondResult[1]).toEqual(
+      expect.objectContaining({
+        completed: false,
+        dueDate: "2026-07-15",
+        recurrence: { unit: "day", interval: 1 },
+        recurrenceKey: `${todo.id}:${completedAt}`,
+        reminder: { offsetDays: 0, time: "09:00" }
+      })
+    );
+  });
+
+  it("keeps a recurring child under its parent in Markdown", async () => {
+    const filePath = await createTempTodoFile("# P0\n- [ ] Parent\n\n# P1\n\n# P2\n");
+    const [parent] = parseMarkdown(await readFile(filePath, "utf8"));
+    if (!parent) throw new Error("Expected parent todo");
+    const todos = await addTodoToFile(
+      filePath,
+      "P0",
+      "Weekly child",
+      { recurrence: { unit: "week", interval: 1 } },
+      parent.id
+    );
+    const child = todos.find((todo) => todo.parentId === parent.id);
+    if (!child) throw new Error("Expected recurring child todo");
+
+    const result = await setTodoCompletedInFile(
+      filePath,
+      child.id,
+      true,
+      "2026-07-14T08:00:00.000Z"
+    );
+
+    const nextChild = result.find((todo) => !todo.completed && todo.recurrenceKey);
+    expect(nextChild).toEqual(
+      expect.objectContaining({
+        parentId: parent.id,
+        priority: "P0",
+        text: "Weekly child",
+        recurrence: { unit: "week", interval: 1 }
+      })
+    );
+    await expect(readFile(filePath, "utf8")).resolves.toContain("  - [ ] Weekly child");
+  });
+
+  it("rejects invalid recurrence metadata before writing Markdown", async () => {
+    const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
+
+    await expect(
+      addTodoToFile(filePath, "P0", "Invalid recurrence", {
+        recurrence: { unit: "day", interval: 0 }
+      })
+    ).rejects.toMatchObject({ code: "INVALID_RECURRENCE" });
+    await expect(readFile(filePath, "utf8")).resolves.toBe("# P0\n\n# P1\n\n# P2\n");
+  });
+
+  it("sets and clears reminder metadata while editing a todo", async () => {
+    const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
+    const [todo] = await addTodoToFile(filePath, "P0", "Submit report", {
+      dueDate: "2026-07-20"
+    });
+    if (!todo) throw new Error("Expected todo");
+
+    const withReminder = await updateTodoTextInFile(
+      filePath,
+      todo.id,
+      todo.text,
+      undefined,
+      undefined,
+      { offsetDays: 1, time: "09:30" }
+    );
+    expect(withReminder[0]?.reminder).toEqual({ offsetDays: 1, time: "09:30" });
+
+    const cleared = await updateTodoTextInFile(
+      filePath,
+      todo.id,
+      todo.text,
+      undefined,
+      undefined,
+      null
+    );
+    expect(cleared[0]).not.toHaveProperty("reminder");
+  });
+
+  it("rejects invalid reminder metadata before writing Markdown", async () => {
+    const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
+
+    await expect(
+      addTodoToFile(filePath, "P0", "Invalid reminder", {
+        reminder: { offsetDays: 0, time: "25:00" }
+      })
+    ).rejects.toMatchObject({ code: "INVALID_REMINDER" });
+    await expect(readFile(filePath, "utf8")).resolves.toBe("# P0\n\n# P1\n\n# P2\n");
+  });
+
+  it("requires a due date and clears its reminder when the due date is removed", async () => {
+    const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
+    await expect(
+      addTodoToFile(filePath, "P0", "Missing due date", {
+        reminder: { offsetDays: 0, time: "09:00" }
+      })
+    ).rejects.toMatchObject({ code: "INVALID_REMINDER" });
+
+    const [todo] = await addTodoToFile(filePath, "P0", "Remove due date", {
+      dueDate: "2026-07-20",
+      reminder: { offsetDays: 0, time: "09:00" }
+    });
+    if (!todo) throw new Error("Expected todo");
+    const result = await updateTodoTextInFile(filePath, todo.id, todo.text, null);
+    expect(result[0]).not.toHaveProperty("dueDate");
+    expect(result[0]).not.toHaveProperty("reminder");
+  });
+
   it("persists review records without losing them during todo mutations", async () => {
     const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
     const review = {

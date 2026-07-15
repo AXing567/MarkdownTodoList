@@ -4,7 +4,11 @@ import { mkdir } from "node:fs/promises";
 import { extname, join, normalize, resolve } from "node:path";
 import { WebSocketServer } from "ws";
 import { SyncModelError, exportListToMarkdown } from "../shared/syncModel";
-import { type SyncOperationRequest } from "../shared/todoTypes";
+import {
+  APP_VERSION,
+  type SyncOperationRequest,
+  type SyncServerCapabilities
+} from "../shared/todoTypes";
 import { TodoStore } from "./store";
 
 type ServerConfig = {
@@ -13,10 +17,21 @@ type ServerConfig = {
   accessKey: string;
   dataPath: string;
   staticDir: string;
+  backupRetention: number;
 };
 
 const config = readConfig();
-const store = new TodoStore(config.dataPath);
+const capabilities: SyncServerCapabilities = {
+  protocolVersion: 4,
+  serverVersion: APP_VERSION,
+  features: {
+    nestedTodos: true,
+    backups: true,
+    recurringTodos: true,
+    dueDateReminders: true
+  }
+};
+const store = new TodoStore(config.dataPath, { backupRetention: config.backupRetention });
 const server = createServer((request, response) => {
   void handleRequest(request, response);
 });
@@ -50,6 +65,13 @@ void startServer();
 
 async function startServer(): Promise<void> {
   await mkdir(resolve(config.dataPath, ".."), { recursive: true });
+  await store.ensureDailyBackup();
+  const backupTimer = setInterval(() => {
+    void store.ensureDailyBackup().catch((error: unknown) => {
+      console.error("Failed to create the daily sync backup", error);
+    });
+  }, 60 * 60 * 1000);
+  backupTimer.unref();
   server.listen(config.port, config.host, () => {
     console.log(`Markdown TodoList sync server listening on http://${config.host}:${config.port}`);
   });
@@ -70,7 +92,7 @@ async function handleRequest(
 
   try {
     if (url.pathname === "/health") {
-      sendJson(response, 200, { ok: true });
+      sendJson(response, 200, { ok: true, ...capabilities });
       return;
     }
 
@@ -87,7 +109,10 @@ async function handleRequest(
     serveStatic(response, url.pathname);
   } catch (error) {
     if (error instanceof SyncModelError) {
-      sendJson(response, 400, { message: error.message, code: error.code });
+      sendJson(response, error.code === "BACKUP_NOT_FOUND" ? 404 : 400, {
+        message: error.message,
+        code: error.code
+      });
       return;
     }
 
@@ -105,6 +130,11 @@ async function handleApiRequest(
     return;
   }
 
+  if (request.method === "GET" && url.pathname === "/api/capabilities") {
+    sendJson(response, 200, capabilities);
+    return;
+  }
+
   if (request.method === "POST" && url.pathname === "/api/operations") {
     const body = await readJsonBody<SyncOperationRequest>(request);
     if (!body || !Array.isArray(body.operations)) {
@@ -116,6 +146,27 @@ async function handleApiRequest(
     broadcastChange(result.snapshot.version);
     sendJson(response, 200, result);
     return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/backups") {
+    sendJson(response, 200, await store.listBackups());
+    return;
+  }
+
+  if (url.pathname.startsWith("/api/backups/")) {
+    const parts = url.pathname.split("/");
+    const backupId = parts[3] ? decodeURIComponent(parts[3]) : "";
+    const action = parts[4];
+    if (request.method === "GET" && backupId && !action) {
+      sendJson(response, 200, await store.readBackup(backupId));
+      return;
+    }
+    if (request.method === "POST" && backupId && action === "restore") {
+      const result = await store.restoreBackup(backupId);
+      broadcastChange(result.snapshot.version);
+      sendJson(response, 200, result);
+      return;
+    }
   }
 
   if (request.method === "GET" && url.pathname.startsWith("/api/lists/")) {
@@ -250,11 +301,13 @@ function readConfig(): ServerConfig {
   }
 
   const port = Number.parseInt(process.env.TODO_PORT ?? "43158", 10);
+  const backupRetention = Number.parseInt(process.env.TODO_BACKUP_RETENTION ?? "30", 10);
   return {
     host: process.env.TODO_HOST ?? "0.0.0.0",
     port: Number.isFinite(port) ? port : 43158,
     accessKey,
     dataPath: process.env.TODO_DATA_PATH ?? resolve("data", "sync-server.json"),
-    staticDir: process.env.TODO_STATIC_DIR ?? resolve("out", "renderer")
+    staticDir: process.env.TODO_STATIC_DIR ?? resolve("out", "renderer"),
+    backupRetention: Number.isFinite(backupRetention) ? Math.max(1, backupRetention) : 30
   };
 }

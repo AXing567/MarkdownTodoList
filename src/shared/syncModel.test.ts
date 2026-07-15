@@ -8,6 +8,150 @@ import {
 import type { SyncOperation } from "./todoTypes";
 
 describe("syncModel", () => {
+  it("creates one next occurrence for repeated remote completion operations", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "create",
+      type: "createList",
+      createdAt: "2026-07-14T08:00:00.000Z",
+      payload: { listId: "list", name: "Recurring" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "add",
+      type: "addTodo",
+      createdAt: "2026-07-14T08:01:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "source",
+        priority: "P0",
+        text: "Daily standup",
+        dueDate: "2026-07-01",
+        recurrence: { unit: "day", interval: 1 },
+        reminder: { offsetDays: 0, time: "09:00" }
+      }
+    });
+    const complete: SyncOperation = {
+      id: "complete",
+      type: "toggleTodo",
+      createdAt: "2026-07-14T08:02:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "source",
+        completed: true,
+        completedAt: "2026-07-14T08:02:00.000Z"
+      }
+    };
+
+    snapshot = applySyncOperation(snapshot, complete);
+    snapshot = applySyncOperation(snapshot, complete);
+
+    expect(snapshot.lists[0]?.todos).toHaveLength(2);
+    expect(snapshot.lists[0]?.todos[1]).toEqual(
+      expect.objectContaining({
+        id: "recurring-source-20260714080200000",
+        completed: false,
+        dueDate: "2026-07-15",
+        recurrenceKey: "source:2026-07-14T08:02:00.000Z",
+        reminder: { offsetDays: 0, time: "09:00" }
+      })
+    );
+  });
+
+  it("keeps a recurring child under its parent when creating the next occurrence", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "create",
+      type: "createList",
+      createdAt: "2026-07-14T08:00:00.000Z",
+      payload: { listId: "list", name: "Recurring child" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "parent",
+      type: "addTodo",
+      createdAt: "2026-07-14T08:01:00.000Z",
+      payload: { listId: "list", todoId: "parent", priority: "P1", text: "Parent" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "child",
+      type: "addTodo",
+      createdAt: "2026-07-14T08:02:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "child",
+        parentId: "parent",
+        priority: "P1",
+        text: "Weekly child",
+        recurrence: { unit: "week", interval: 1 }
+      }
+    });
+
+    snapshot = applySyncOperation(snapshot, {
+      id: "complete-child",
+      type: "toggleTodo",
+      createdAt: "2026-07-14T08:03:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "child",
+        completed: true,
+        completedAt: "2026-07-14T08:03:00.000Z"
+      }
+    });
+
+    expect(snapshot.lists[0]?.todos[2]).toEqual(
+      expect.objectContaining({
+        parentId: "parent",
+        priority: "P1",
+        text: "Weekly child",
+        completed: false,
+        recurrence: { unit: "week", interval: 1 }
+      })
+    );
+  });
+
+  it("sets and clears reminder rules through remote updates", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "create-reminder-list",
+      type: "createList",
+      createdAt: "2026-07-15T08:00:00.000Z",
+      payload: { listId: "list", name: "Reminders" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "add-reminder-todo",
+      type: "addTodo",
+      createdAt: "2026-07-15T08:01:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "todo",
+        priority: "P0",
+        text: "Submit report",
+        dueDate: "2026-07-20"
+      }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "set-reminder",
+      type: "updateTodo",
+      createdAt: "2026-07-15T08:02:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "todo",
+        text: "Submit report",
+        reminder: { offsetDays: 3, time: "08:15" }
+      }
+    });
+    expect(snapshot.lists[0]?.todos[0]?.reminder).toEqual({ offsetDays: 3, time: "08:15" });
+
+    snapshot = applySyncOperation(snapshot, {
+      id: "clear-reminder",
+      type: "updateTodo",
+      createdAt: "2026-07-15T08:03:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "todo",
+        text: "Submit report",
+        reminder: null
+      }
+    });
+    expect(snapshot.lists[0]?.todos[0]).not.toHaveProperty("reminder");
+  });
+
   it("persists review records through sync and markdown export", () => {
     let snapshot = applySyncOperation(createEmptySnapshot(), {
       id: "create",

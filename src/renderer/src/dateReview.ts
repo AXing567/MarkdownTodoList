@@ -16,6 +16,11 @@ export type TodoReviewSummary = {
   open: TodoItem[];
 };
 
+export type TodoHierarchySearchResult = {
+  todos: TodoItem[];
+  matchingIds: Set<string>;
+};
+
 export function getTodayDateKey(now = new Date()): string {
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, "0");
@@ -67,7 +72,8 @@ export function filterTodoHierarchy(
   customRange: ReviewDateRange = {
     start: getTodayDateKey(),
     end: getTodayDateKey()
-  }
+  },
+  expandedCompletedParentIds: ReadonlySet<string> = new Set()
 ): TodoItem[] {
   const today = getTodayDateKey();
   const matchingIds = new Set(
@@ -75,7 +81,10 @@ export function filterTodoHierarchy(
       .filter(
         (todo) =>
           matchesDateFilter(todo, filter, today, customRange) &&
-          (showCompleted || !todo.completed || completionEffectIds.has(todo.id))
+          (showCompleted ||
+            !todo.completed ||
+            completionEffectIds.has(todo.id) ||
+            Boolean(todo.parentId && expandedCompletedParentIds.has(todo.parentId)))
       )
       .map((todo) => todo.id)
   );
@@ -90,6 +99,38 @@ export function filterTodoHierarchy(
     }
   }
   return orderTodoHierarchy(todos.filter((todo) => matchingIds.has(todo.id)));
+}
+
+export function searchTodoHierarchy(
+  todos: TodoItem[],
+  query: string
+): TodoHierarchySearchResult {
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  if (!normalizedQuery) {
+    return { todos: [], matchingIds: new Set() };
+  }
+
+  const matchingIds = new Set(
+    todos
+      .filter((todo) => todo.text.toLocaleLowerCase().includes(normalizedQuery))
+      .map((todo) => todo.id)
+  );
+  const visibleIds = new Set(matchingIds);
+  let addedParent = true;
+  while (addedParent) {
+    addedParent = false;
+    for (const todo of todos) {
+      if (todo.parentId && visibleIds.has(todo.id) && !visibleIds.has(todo.parentId)) {
+        visibleIds.add(todo.parentId);
+        addedParent = true;
+      }
+    }
+  }
+
+  return {
+    todos: orderTodoHierarchy(todos.filter((todo) => visibleIds.has(todo.id))),
+    matchingIds
+  };
 }
 
 export function orderTodoHierarchy(todos: TodoItem[]): TodoItem[] {

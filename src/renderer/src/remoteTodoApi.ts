@@ -6,7 +6,9 @@ import {
   createSummaryFromDocument,
   exportListToMarkdown
 } from "../../shared/syncModel";
+import { createLocalCompletionTimestamp } from "../../shared/recurrence";
 import {
+  APP_VERSION,
   type AddTodoRequest,
   type AddTodoOperation,
   type CreateTodoListRequest,
@@ -15,10 +17,14 @@ import {
   type ImportMarkdownRequest,
   type ReorderTodoRequest,
   type SaveTodoReviewRequest,
+  type SyncBackupRecord,
+  type SyncBackupRestoreResponse,
+  type SyncBackupSummary,
   type SyncOperation,
   type SyncOperationResponse,
   type SyncOperationRequest,
   type SyncServerConfig,
+  type SyncServerCapabilities,
   type SyncServerSnapshot,
   type SyncStatus,
   type TodoApi,
@@ -35,6 +41,9 @@ type StoredRemoteState = {
   remoteModeEnabled: boolean;
   snapshot: SyncServerSnapshot;
   pendingOperations: SyncOperation[];
+  lastSyncedAt?: string;
+  lastError?: string;
+  capabilities?: SyncServerCapabilities;
 };
 
 type RemoteMessage =
@@ -43,6 +52,17 @@ type RemoteMessage =
 
 const storageKey = "markdown-todolist.remote-state.v1";
 
+class RemoteRequestError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string
+  ) {
+    super(JSON.stringify({ message, code }));
+    this.name = "RemoteRequestError";
+  }
+}
+
 export class RemoteTodoApi implements TodoApi {
   private state: StoredRemoteState;
   private connected = false;
@@ -50,6 +70,7 @@ export class RemoteTodoApi implements TodoApi {
   private socket: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private listeners = new Set<(event: TodoChangeEvent) => void>();
+  private nestedTodosSupported = false;
 
   constructor(
     config: SyncServerConfig,
@@ -61,11 +82,16 @@ export class RemoteTodoApi implements TodoApi {
       remoteModeEnabled:
         options.remoteModeEnabled ?? storedState?.remoteModeEnabled ?? Boolean(storedState?.config),
       snapshot: storedState?.snapshot ?? createEmptySnapshot(),
-      pendingOperations: storedState?.pendingOperations ?? []
+      pendingOperations: storedState?.pendingOperations ?? [],
+      ...(storedState?.lastSyncedAt ? { lastSyncedAt: storedState.lastSyncedAt } : {}),
+      ...(storedState?.lastError ? { lastError: storedState.lastError } : {}),
+      ...(storedState?.capabilities ? { capabilities: storedState.capabilities } : {})
     };
+    this.nestedTodosSupported = Boolean(this.state.capabilities?.features.nestedTodos);
     this.persist();
     if (options.autoStart ?? true) {
       this.connect();
+      this.refreshCapabilitiesInBackground();
       void this.refreshSnapshot();
       void this.flushPendingOperations();
     }
@@ -76,11 +102,20 @@ export class RemoteTodoApi implements TodoApi {
       mode: "remote",
       connected: this.connected,
       pendingOperations: this.state.pendingOperations.length,
+      clientVersion: APP_VERSION,
       message: this.connected
         ? this.state.pendingOperations.length > 0
           ? "有待同步更改"
           : "已连接同步服务器"
-        : "离线模式，正在等待重连"
+        : "离线模式，正在等待重连",
+      ...(this.state.capabilities
+        ? {
+            serverVersion: this.state.capabilities.serverVersion,
+            protocolVersion: this.state.capabilities.protocolVersion
+          }
+        : {}),
+      ...(this.state.lastSyncedAt ? { lastSyncedAt: this.state.lastSyncedAt } : {}),
+      ...(this.state.lastError ? { lastError: this.state.lastError } : {})
     };
   }
 
@@ -124,6 +159,16 @@ export class RemoteTodoApi implements TodoApi {
   }
 
   async addTodo(request: AddTodoRequest): Promise<TodoListDocument> {
+    if (request.parentId) {
+      await this.ensureNestedTodoSupport();
+    }
+    if (request.recurrence || request.recurrenceKey) {
+      await this.ensureRecurringTodoSupport();
+    }
+    if (request.reminder) {
+      await this.ensureDueDateReminderSupport();
+    }
+
     const createdAt = new Date().toISOString();
     const payload: AddTodoOperation["payload"] = {
       listId: request.listId,
@@ -138,6 +183,15 @@ export class RemoteTodoApi implements TodoApi {
     if (request.parentId) {
       payload.parentId = request.parentId;
     }
+    if (request.recurrence) {
+      payload.recurrence = request.recurrence;
+    }
+    if (request.recurrenceKey) {
+      payload.recurrenceKey = request.recurrenceKey;
+    }
+    if (request.reminder) {
+      payload.reminder = request.reminder;
+    }
 
     const operation: SyncOperation = {
       id: createClientId("op"),
@@ -146,14 +200,39 @@ export class RemoteTodoApi implements TodoApi {
       payload
     };
     await this.applyOperation(operation);
-    return this.readTodoList(request.listId);
+    const document = await this.readTodoList(request.listId);
+    const createdTodo = document.todos.find((todo) => todo.id === operation.payload.todoId);
+    if (
+      request.parentId &&
+      createdTodo?.parentId !== request.parentId
+    ) {
+      throw createNestedTodoCompatibilityError();
+    }
+    if (request.recurrence && !hasMatchingRecurrence(createdTodo, request.recurrence)) {
+      throw createRecurringTodoCompatibilityError();
+    }
+    if (request.reminder && !hasMatchingReminder(createdTodo, request.reminder)) {
+      throw createDueDateReminderCompatibilityError();
+    }
+    return document;
   }
 
   async toggleTodo(request: ToggleTodoRequest): Promise<TodoListDocument> {
+    const sourceTodo = this.requireDocument(request.listId).todos.find(
+      (todo) => todo.id === request.todoId
+    );
+    const shouldCreateNextOccurrence = Boolean(
+      request.completed && sourceTodo?.recurrence && !sourceTodo.completed
+    );
+    if (shouldCreateNextOccurrence) {
+      await this.ensureRecurringTodoSupport();
+    }
     const createdAt = new Date().toISOString();
     const payload: ToggleTodoOperation["payload"] = {
       ...request,
-      completedAt: request.completed ? request.completedAt ?? createdAt : null
+      completedAt: request.completed
+        ? request.completedAt ?? createLocalCompletionTimestamp()
+        : null
     };
     const operation: SyncOperation = {
       id: createClientId("op"),
@@ -162,10 +241,25 @@ export class RemoteTodoApi implements TodoApi {
       payload
     };
     await this.applyOperation(operation);
-    return this.readTodoList(request.listId);
+    const document = await this.readTodoList(request.listId);
+    if (
+      shouldCreateNextOccurrence &&
+      !document.todos.some(
+        (todo) => todo.recurrenceKey === `${request.todoId}:${operation.payload.completedAt}`
+      )
+    ) {
+      throw createRecurringTodoCompatibilityError();
+    }
+    return document;
   }
 
   async updateTodo(request: UpdateTodoRequest): Promise<TodoListDocument> {
+    if (request.recurrence !== undefined) {
+      await this.ensureRecurringTodoSupport();
+    }
+    if (request.reminder !== undefined) {
+      await this.ensureDueDateReminderSupport();
+    }
     const operation: SyncOperation = {
       id: createClientId("op"),
       type: "updateTodo",
@@ -173,7 +267,25 @@ export class RemoteTodoApi implements TodoApi {
       payload: request
     };
     await this.applyOperation(operation);
-    return this.readTodoList(request.listId);
+    const document = await this.readTodoList(request.listId);
+    const updatedTodo = document.todos.find((todo) => todo.id === request.todoId);
+    if (
+      request.recurrence !== undefined &&
+      (request.recurrence === null
+        ? updatedTodo?.recurrence !== undefined
+        : !hasMatchingRecurrence(updatedTodo, request.recurrence))
+    ) {
+      throw createRecurringTodoCompatibilityError();
+    }
+    if (
+      request.reminder !== undefined &&
+      (request.reminder === null
+        ? updatedTodo?.reminder !== undefined
+        : !hasMatchingReminder(updatedTodo, request.reminder))
+    ) {
+      throw createDueDateReminderCompatibilityError();
+    }
+    return document;
   }
 
   async deleteTodo(request: DeleteTodoRequest): Promise<TodoListDocument> {
@@ -255,6 +367,45 @@ export class RemoteTodoApi implements TodoApi {
     return response;
   }
 
+  async retrySync(): Promise<void> {
+    await this.refreshCapabilities();
+    await this.refreshSnapshot(true);
+    await this.flushPendingOperations(true);
+  }
+
+  async listBackups(): Promise<SyncBackupSummary[]> {
+    await this.ensureBackupSupport();
+    return this.request<SyncBackupSummary[]>("/api/backups", { method: "GET" });
+  }
+
+  async downloadBackup(backupId: string): Promise<SyncBackupRecord> {
+    await this.ensureBackupSupport();
+    return this.request<SyncBackupRecord>(`/api/backups/${encodeURIComponent(backupId)}`, {
+      method: "GET"
+    });
+  }
+
+  async restoreBackup(backupId: string): Promise<SyncBackupRestoreResponse> {
+    await this.ensureBackupSupport();
+    if (this.state.pendingOperations.length > 0) {
+      throw new Error(
+        JSON.stringify({
+          message: "存在尚未同步的更改，请同步完成后再恢复备份。",
+          code: "PENDING_SYNC_OPERATIONS"
+        })
+      );
+    }
+    const result = await this.request<SyncBackupRestoreResponse>(
+      `/api/backups/${encodeURIComponent(backupId)}/restore`,
+      { method: "POST", body: "{}" }
+    );
+    this.state.snapshot = result.snapshot;
+    this.markSyncSuccess();
+    this.persist();
+    this.emitChange();
+    return result;
+  }
+
   dispose(): void {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
@@ -273,7 +424,7 @@ export class RemoteTodoApi implements TodoApi {
     await this.flushPendingOperations();
   }
 
-  private async refreshSnapshot(): Promise<void> {
+  private async refreshSnapshot(throwOnError = false): Promise<void> {
     if (!this.state.config) {
       return;
     }
@@ -284,15 +435,18 @@ export class RemoteTodoApi implements TodoApi {
       });
       this.connected = true;
       this.state.snapshot = snapshot;
+      this.markSyncSuccess();
       this.persist();
       this.emitChange();
-    } catch {
+    } catch (error) {
       this.connected = false;
+      this.markSyncError(error);
       this.emitChange();
+      if (throwOnError) throw error;
     }
   }
 
-  private async flushPendingOperations(): Promise<void> {
+  private async flushPendingOperations(throwOnError = false): Promise<void> {
     if (this.flushing || this.state.pendingOperations.length === 0) {
       return;
     }
@@ -315,12 +469,15 @@ export class RemoteTodoApi implements TodoApi {
       this.state.snapshot = applySyncOperations(result.snapshot, this.state.pendingOperations, {
         tolerateMissingDelete: true
       });
+      this.markSyncSuccess();
       shouldFlushAgain = this.state.pendingOperations.length > 0;
       this.persist();
       this.emitChange();
-    } catch {
+    } catch (error) {
       this.connected = false;
+      this.markSyncError(error);
       this.emitChange();
+      if (throwOnError) throw error;
     } finally {
       this.flushing = false;
       if (shouldFlushAgain) {
@@ -340,6 +497,7 @@ export class RemoteTodoApi implements TodoApi {
     socket.addEventListener("open", () => {
       this.connected = true;
       this.emitChange();
+      this.refreshCapabilitiesInBackground();
       void this.refreshSnapshot().then(() => this.flushPendingOperations());
     });
 
@@ -397,15 +555,149 @@ export class RemoteTodoApi implements TodoApi {
       const payload = (await response.json().catch(() => null)) as
         | { message?: string; code?: string }
         | null;
-      throw new Error(
-        JSON.stringify({
-          message: payload?.message ?? "同步服务器请求失败",
-          code: payload?.code ?? "REMOTE_ERROR"
-        })
+      throw new RemoteRequestError(
+        response.status,
+        payload?.code ?? "REMOTE_ERROR",
+        payload?.message ?? "同步服务器请求失败"
       );
     }
 
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new RemoteRequestError(
+        response.status,
+        "INVALID_REMOTE_RESPONSE",
+        "同步服务器返回格式错误"
+      );
+    }
+  }
+
+  private async ensureNestedTodoSupport(): Promise<void> {
+    if (this.nestedTodosSupported) {
+      return;
+    }
+
+    let capabilities: unknown;
+    try {
+      capabilities = await this.refreshCapabilities();
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        (error.status === 404 || error.code === "INVALID_REMOTE_RESPONSE")
+      ) {
+        throw createNestedTodoCompatibilityError();
+      }
+      if (error instanceof RemoteRequestError) {
+        throw error;
+      }
+      // A disconnected client can still queue the child operation optimistically.
+      return;
+    }
+
+    if (!supportsNestedTodos(capabilities)) {
+      throw createNestedTodoCompatibilityError();
+    }
+    this.nestedTodosSupported = true;
+  }
+
+  private async refreshCapabilities(): Promise<SyncServerCapabilities> {
+    const value = await this.request<unknown>("/api/capabilities", { method: "GET" });
+    const capabilities = normalizeCapabilities(value);
+    this.state.capabilities = capabilities;
+    this.nestedTodosSupported = capabilities.features.nestedTodos;
+    this.connected = true;
+    delete this.state.lastError;
+    this.persist();
+    this.emitChange();
+    return capabilities;
+  }
+
+  private refreshCapabilitiesInBackground(): void {
+    void this.refreshCapabilities().catch((error: unknown) => {
+      this.connected = false;
+      this.markSyncError(error);
+      this.emitChange();
+    });
+  }
+
+  private async ensureBackupSupport(): Promise<void> {
+    if (!this.state.capabilities) {
+      await this.refreshCapabilities();
+    }
+    if (!this.state.capabilities?.features.backups) {
+      throw new Error(
+        JSON.stringify({
+          message: "当前同步服务器不支持云端备份，请先升级服务端。",
+          code: "REMOTE_SERVER_INCOMPATIBLE"
+        })
+      );
+    }
+  }
+
+  private async ensureRecurringTodoSupport(): Promise<void> {
+    if (this.state.capabilities?.features.recurringTodos) {
+      return;
+    }
+
+    const hadKnownIncompatibleServer = Boolean(this.state.capabilities);
+    try {
+      const capabilities = await this.refreshCapabilities();
+      if (capabilities.features.recurringTodos) {
+        return;
+      }
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        error.status !== 404 &&
+        error.code !== "INVALID_REMOTE_RESPONSE"
+      ) {
+        throw error;
+      }
+      if (!(error instanceof RemoteRequestError) && !hadKnownIncompatibleServer) {
+        // An offline client with no capability record may queue the operation.
+        return;
+      }
+    }
+
+    throw createRecurringTodoCompatibilityError();
+  }
+
+  private async ensureDueDateReminderSupport(): Promise<void> {
+    if (this.state.capabilities?.features.dueDateReminders) {
+      return;
+    }
+
+    const hadKnownIncompatibleServer = Boolean(this.state.capabilities);
+    try {
+      const capabilities = await this.refreshCapabilities();
+      if (capabilities.features.dueDateReminders) {
+        return;
+      }
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        error.status !== 404 &&
+        error.code !== "INVALID_REMOTE_RESPONSE"
+      ) {
+        throw error;
+      }
+      if (!(error instanceof RemoteRequestError) && !hadKnownIncompatibleServer) {
+        return;
+      }
+    }
+
+    throw createDueDateReminderCompatibilityError();
+  }
+
+  private markSyncSuccess(): void {
+    this.state.lastSyncedAt = new Date().toISOString();
+    delete this.state.lastError;
+  }
+
+  private markSyncError(error: unknown): void {
+    this.state.lastError = readRemoteErrorMessage(error);
+    this.persist();
   }
 
   private requireDocument(listId: string): TodoListDocument {
@@ -426,6 +718,104 @@ export class RemoteTodoApi implements TodoApi {
 
   private persist(): void {
     writeStoredState(this.state);
+  }
+}
+
+function createNestedTodoCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧，不支持子待办，请先升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
+function createRecurringTodoCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧，不支持重复待办，请先升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
+function createDueDateReminderCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧，不支持到期提醒，请先升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
+function hasMatchingRecurrence(
+  todo: TodoListDocument["todos"][number] | undefined,
+  recurrence: NonNullable<AddTodoRequest["recurrence"]>
+): boolean {
+  return (
+    todo?.recurrence?.unit === recurrence.unit &&
+    todo.recurrence.interval === recurrence.interval
+  );
+}
+
+function hasMatchingReminder(
+  todo: TodoListDocument["todos"][number] | undefined,
+  reminder: NonNullable<AddTodoRequest["reminder"]>
+): boolean {
+  return (
+    todo?.reminder?.offsetDays === reminder.offsetDays &&
+    todo.reminder.time === reminder.time
+  );
+}
+
+function supportsNestedTodos(value: unknown): value is SyncServerCapabilities {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const candidate = value as { protocolVersion?: unknown; features?: unknown };
+  if (typeof candidate.protocolVersion !== "number" || !candidate.features) {
+    return false;
+  }
+
+  return (
+    typeof candidate.features === "object" &&
+    (candidate.features as { nestedTodos?: unknown }).nestedTodos === true
+  );
+}
+
+function normalizeCapabilities(value: unknown): SyncServerCapabilities {
+  const candidate = value as {
+    protocolVersion?: unknown;
+    serverVersion?: unknown;
+    features?: {
+      nestedTodos?: unknown;
+      backups?: unknown;
+      recurringTodos?: unknown;
+      dueDateReminders?: unknown;
+    };
+  };
+  return {
+    protocolVersion:
+      typeof candidate?.protocolVersion === "number" ? candidate.protocolVersion : 0,
+    serverVersion:
+      typeof candidate?.serverVersion === "string" ? candidate.serverVersion : "0.2.1",
+    features: {
+      nestedTodos: candidate?.features?.nestedTodos === true,
+      backups: candidate?.features?.backups === true,
+      recurringTodos: candidate?.features?.recurringTodos === true,
+      dueDateReminders: candidate?.features?.dueDateReminders === true
+    }
+  };
+}
+
+function readRemoteErrorMessage(error: unknown): string {
+  if (!(error instanceof Error)) return "同步失败";
+  try {
+    const parsed = JSON.parse(error.message) as { message?: unknown };
+    return typeof parsed.message === "string" ? parsed.message : error.message;
+  } catch {
+    return error.message || "同步失败";
   }
 }
 
@@ -494,7 +884,10 @@ function readStoredState(): StoredRemoteState | null {
       snapshot: parsed.snapshot ?? createEmptySnapshot(),
       pendingOperations: Array.isArray(parsed.pendingOperations)
         ? parsed.pendingOperations
-        : []
+        : [],
+      ...(typeof parsed.lastSyncedAt === "string" ? { lastSyncedAt: parsed.lastSyncedAt } : {}),
+      ...(typeof parsed.lastError === "string" ? { lastError: parsed.lastError } : {}),
+      ...(parsed.capabilities ? { capabilities: normalizeCapabilities(parsed.capabilities) } : {})
     };
   } catch {
     return null;

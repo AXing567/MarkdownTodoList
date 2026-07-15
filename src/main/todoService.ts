@@ -17,6 +17,7 @@ import {
   type ToggleTodoRequest,
   type UpdateTodoRequest
 } from "../shared/todoTypes";
+import { createLocalCompletionTimestamp } from "../shared/recurrence";
 import { AppError } from "./errors";
 import {
   addTodoToFile,
@@ -107,6 +108,15 @@ export async function addTodo(request: AddTodoRequest): Promise<TodoListDocument
   if (request.dueDate) {
     metadata.dueDate = request.dueDate;
   }
+  if (request.recurrence) {
+    metadata.recurrence = request.recurrence;
+  }
+  if (request.recurrenceKey) {
+    metadata.recurrenceKey = request.recurrenceKey;
+  }
+  if (request.reminder) {
+    metadata.reminder = request.reminder;
+  }
   const todos = await addTodoToFile(
     summary.filePath,
     request.priority,
@@ -121,7 +131,7 @@ export async function addTodo(request: AddTodoRequest): Promise<TodoListDocument
 export async function toggleTodo(request: ToggleTodoRequest): Promise<TodoListDocument> {
   const summary = await requireList(request.listId);
   const completedAt = request.completed
-    ? request.completedAt ?? new Date().toISOString()
+    ? request.completedAt ?? createLocalCompletionTimestamp()
     : null;
   const todos = await setTodoCompletedInFile(
     summary.filePath,
@@ -139,7 +149,9 @@ export async function updateTodo(request: UpdateTodoRequest): Promise<TodoListDo
     summary.filePath,
     request.todoId,
     request.text,
-    request.dueDate
+    request.dueDate,
+    request.recurrence,
+    request.reminder
   );
   const updatedSummary = await touchSummary(summary);
   return readDocument(updatedSummary, todos);

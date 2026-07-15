@@ -2,6 +2,45 @@ import { describe, expect, it } from "vitest";
 import { parseMarkdown, parseTodoReviews, renderMarkdown } from "./markdownFormat";
 
 describe("markdownFormat metadata", () => {
+  it("round-trips due-date reminder metadata", () => {
+    const markdown = renderMarkdown([
+      {
+        id: "reminder",
+        priority: "P0",
+        text: "Submit report",
+        completed: false,
+        dueDate: "2026-07-20",
+        reminder: { offsetDays: 1, time: "09:30" }
+      }
+    ]);
+
+    expect(markdown).toContain('"reminder":{"offsetDays":1,"time":"09:30"}');
+    expect(parseMarkdown(markdown)[0]?.reminder).toEqual({ offsetDays: 1, time: "09:30" });
+  });
+
+  it("round-trips recurrence metadata", () => {
+    const markdown = renderMarkdown([
+      {
+        id: "recurring",
+        priority: "P0",
+        text: "Weekly review",
+        completed: false,
+        createdAt: "2026-07-14T08:00:00.000Z",
+        dueDate: "2026-07-20",
+        recurrence: { unit: "week", interval: 2 },
+        recurrenceKey: "source:2026-07-14T08:00:00.000Z"
+      }
+    ]);
+
+    expect(markdown).toContain('"recurrence":{"unit":"week","interval":2}');
+    expect(parseMarkdown(markdown)[0]).toEqual(
+      expect.objectContaining({
+        recurrence: { unit: "week", interval: 2 },
+        recurrenceKey: "source:2026-07-14T08:00:00.000Z"
+      })
+    );
+  });
+
   it("round-trips persisted review records", () => {
     const review = {
       id: "review-1",
