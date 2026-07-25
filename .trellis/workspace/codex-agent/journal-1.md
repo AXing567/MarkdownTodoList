@@ -71,3 +71,39 @@ Released 0.5.1 with recurring todos, due-date reminders, synchronization diagnos
 ### Next Steps
 
 - None - task complete
+
+
+## Session 3: Release 0.7.5 and complete VPS migration cleanup
+
+**Date**: 2026-07-25
+**Task**: Release 0.7.5 and complete VPS migration cleanup
+**Branch**: `main`
+
+### Summary
+
+Committed the 0.7.5 client/server release and executable specs, verified the new HTTPS sync endpoint, removed the new VPS deployment staging directory without affecting the running service, confirmed the old VPS is unreachable, and archived all completed July and legacy tasks while excluding local QA screenshots.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `56d9eb5` | (see git log) |
+| `b21b8a7` | (see git log) |
+| `8fd5867` | (see git log) |
+| `435bd8d` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
