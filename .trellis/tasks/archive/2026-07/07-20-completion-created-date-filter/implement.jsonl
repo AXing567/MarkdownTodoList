@@ -1,0 +1,7 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Date-field selector UI and responsive filter controls"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Renderer-only date filter state and derived visible todo hierarchy"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "TodoDateMetadata and strict date-filter types"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify completedAt persistence contract without inventing a migration"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Audit completion timestamp round trip across renderer, Markdown, and sync"}

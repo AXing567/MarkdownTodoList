@@ -1,0 +1,8 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Verify completed visibility and source-of-truth behavior"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify app quality gates"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify shared model quality gates"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify all duplicate-id boundaries"}
+{"file": "src/renderer/src/dateReview.test.ts", "reason": "Renderer regression expectations"}
+{"file": "src/shared/syncModel.test.ts", "reason": "Sync idempotency regression expectations"}

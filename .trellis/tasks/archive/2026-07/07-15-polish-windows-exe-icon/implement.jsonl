@@ -1,0 +1,5 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Keep generated app assets outside renderer runtime code"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Run required app and packaging checks"}
+{"file": "package.json", "reason": "Follow the existing Electron Builder portable configuration"}

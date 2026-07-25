@@ -1,0 +1,8 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Recurring series persistence, Markdown, sync store, and protocol contracts"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Inline recurrence editor and responsive weekday selector"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Edit state, remote snapshot reconciliation, and reminder state"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Cross-layer recurrence, series, capability, and request types"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Feature spans renderer, shared model, local persistence, server, and Android"}

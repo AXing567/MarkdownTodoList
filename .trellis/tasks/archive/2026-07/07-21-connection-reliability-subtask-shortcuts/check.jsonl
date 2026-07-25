@@ -1,0 +1,11 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify operation receipt persistence contract"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Verify recovery state and pending queue"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify child editor keyboard behavior"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify required checks and release QA"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify server-first compatibility"}
+{"file": "src/renderer/src/remoteTodoApi.test.ts", "reason": "Connection recovery regressions"}
+{"file": "src/server/store.test.ts", "reason": "Operation receipt persistence regressions"}
+{"file": "src/renderer/src/subtaskCreate.test.ts", "reason": "Child keyboard regressions"}
+{"file": "src/renderer/src/shortcuts.test.ts", "reason": "Shortcut migration regressions"}

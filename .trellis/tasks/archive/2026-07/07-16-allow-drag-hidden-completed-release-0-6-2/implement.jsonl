@@ -1,0 +1,6 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Update the desktop drag visibility contract without changing mobile behavior."}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Derive drag eligibility from view state while mutating the full active document."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Follow required renderer tests and build checks."}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Keep date filter and helper contracts strictly typed."}

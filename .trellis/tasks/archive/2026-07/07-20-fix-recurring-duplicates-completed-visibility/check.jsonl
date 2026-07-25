@@ -1,0 +1,4 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Required app checks and isolated QA"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Recurrence persistence regression coverage"}

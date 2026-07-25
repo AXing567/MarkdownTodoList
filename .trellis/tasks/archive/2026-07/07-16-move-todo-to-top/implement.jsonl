@@ -1,0 +1,6 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Reuse the existing context menu and responsive interaction patterns."}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Keep menu and gesture state local and persist through TodoApi."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Follow renderer validation and testing requirements."}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Keep pointer and menu state strictly typed."}

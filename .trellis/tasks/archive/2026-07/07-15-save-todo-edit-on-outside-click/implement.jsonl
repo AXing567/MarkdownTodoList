@@ -1,0 +1,5 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Follow renderer component and accessibility conventions"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Preserve persisted-document state and mutation behavior"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Run required renderer quality checks"}

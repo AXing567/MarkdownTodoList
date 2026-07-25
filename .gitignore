@@ -3,6 +3,8 @@ out/
 release/
 dist/
 build/icon.ico
+.trellis/tasks/**/qa-screenshots/
+.trellis/tasks/**/qa-*.png
 *.local
 *.tsbuildinfo
 data/todolist-registry.json

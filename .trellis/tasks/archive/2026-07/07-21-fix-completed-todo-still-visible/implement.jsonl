@@ -1,0 +1,10 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Renderer document normalization and completed visibility contract"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Required frontend checks and renderer constraints"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Strict TodoItem and TodoListDocument contracts"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Shared sync model quality and required checks"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Duplicate-id flow spans sync model, server snapshot, and renderer"}
+{"file": "src/renderer/src/dateReview.ts", "reason": "Existing hierarchy filtering and ordering implementation"}
+{"file": "src/shared/syncModel.ts", "reason": "Add operation application and idempotency behavior"}

@@ -1,0 +1,4 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify build and application checks"}
+{"file": ".trellis/tasks/06-23-optimize-portable-exe-startup/prd.md", "reason": "Preserve portable startup constraints"}

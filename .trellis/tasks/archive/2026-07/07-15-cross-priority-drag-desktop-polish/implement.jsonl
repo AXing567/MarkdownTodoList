@@ -1,0 +1,11 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Define Markdown family movement and persistence validation"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Use user-facing AppError codes for invalid moves"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Preserve desktop shared scrolling and interaction conventions"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Persist mutations before renderer replacement and capability-gate remote fields"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Keep cross-layer move contracts in shared types"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Trace move payload across renderer, local Markdown, remote model, and server"}
+{"file": "src/main/markdownTodo.ts", "reason": "Reuse family block collection and priority section handling"}
+{"file": "src/shared/syncModel.ts", "reason": "Mirror local family movement atomically in remote snapshots"}

@@ -1,0 +1,53 @@
+{
+  "id": "cross-priority-drag-desktop-polish",
+  "name": "cross-priority-drag-desktop-polish",
+  "title": "brainstorm: cross-priority dragging and desktop polish",
+  "description": "",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "scope": "fullstack",
+  "package": null,
+  "priority": "P2",
+  "creator": "codex-agent",
+  "assignee": "codex-agent",
+  "createdAt": "2026-07-15",
+  "completedAt": "2026-07-15",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "current_phase": 5,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": "56d9eb5",
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "Implementation, isolated protocol verification, responsive screenshots, full tests, lint, typecheck, build, and code-spec updates are complete. Awaiting user preview and the next human commit; portable packaging remains release-gated.",
+  "meta": {}
+}

@@ -1,0 +1,5 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Required lint, typecheck, tests, and build"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Strict optional date fields and regression expectations"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Confirm completedAt round-trip coverage"}

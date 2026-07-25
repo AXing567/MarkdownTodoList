@@ -1,0 +1,6 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Backup persistence, pruning, startup and deployment contracts"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Backup settings UI grouping and responsive controls"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Shared API and old-server compatibility contracts"}

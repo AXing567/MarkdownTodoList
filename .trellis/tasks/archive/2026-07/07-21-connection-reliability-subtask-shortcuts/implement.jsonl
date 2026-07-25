@@ -1,0 +1,16 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Operation receipt persistence and idempotency contracts"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Connection timeout and conflict error behavior"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Backend quality gates"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Remote connection state and durable pending queue"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Child textarea and focus interaction"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Frontend quality and packaging checks"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Shared sync and shortcut version contracts"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Server-client protocol rollout"}
+{"file": "src/renderer/src/remoteTodoApi.ts", "reason": "Current connection and flush implementation"}
+{"file": "src/server/index.ts", "reason": "Current WebSocket server lifecycle"}
+{"file": "src/server/store.ts", "reason": "Snapshot and operation response persistence"}
+{"file": "src/renderer/src/subtaskCreate.ts", "reason": "Current child submit mode semantics"}
+{"file": "src/renderer/src/shortcuts.ts", "reason": "Persisted shortcut schema and migration"}

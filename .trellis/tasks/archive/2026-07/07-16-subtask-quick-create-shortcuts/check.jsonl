@@ -1,0 +1,6 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify interaction and responsive contracts."}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Review mutation response and race behavior."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Run all required checks."}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Review strict shortcut and event types."}

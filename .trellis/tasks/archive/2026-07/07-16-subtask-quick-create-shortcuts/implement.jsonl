@@ -1,0 +1,7 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Implement outside-press subtask creation and shortcut settings UI."}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Preserve persisted-document state and guard asynchronous child creation."}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "Keep state in App unless extraction materially improves scanability."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Follow renderer quality and accessible control rules."}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Keep shortcut schema and optional fields strictly typed."}

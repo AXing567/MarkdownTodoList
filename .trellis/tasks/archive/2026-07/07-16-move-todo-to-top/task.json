@@ -1,0 +1,53 @@
+{
+  "id": "move-todo-to-top",
+  "name": "move-todo-to-top",
+  "title": "Move todo to top",
+  "description": "",
+  "status": "completed",
+  "dev_type": "frontend",
+  "scope": "renderer-context-actions",
+  "package": null,
+  "priority": "P2",
+  "creator": "codex-agent",
+  "assignee": "codex-agent",
+  "createdAt": "2026-07-16",
+  "completedAt": "2026-07-16",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "current_phase": 5,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": "56d9eb5",
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "Desktop right-click and mobile long press move-to-top are implemented, isolated QA passed, and Windows/Android 0.6.1 artifacts are released. Awaiting human commit.",
+  "meta": {}
+}
