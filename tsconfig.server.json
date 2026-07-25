@@ -11,7 +11,8 @@
     "types": ["node"],
     "outDir": "out/server",
     "rootDir": "src",
-    "sourceMap": true
+    "sourceMap": false
   },
-  "include": ["src/server/**/*.ts", "src/shared/**/*.ts"]
+  "include": ["src/server/**/*.ts", "src/shared/**/*.ts"],
+  "exclude": ["src/**/*.test.ts"]
 }

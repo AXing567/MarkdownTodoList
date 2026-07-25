@@ -3,12 +3,14 @@ import type {
   AddTodoRequest,
   CreateTodoListRequest,
   DeleteTodoRequest,
+  MoveTodoRequest,
   ReorderTodoRequest,
   SaveMarkdownToLocalRequest,
   SaveTodoReviewRequest,
   TodoApi,
   ToggleTodoRequest,
-  UpdateTodoRequest
+  UpdateTodoRequest,
+  WriteLocalMirrorFileRequest
 } from "../shared/todoTypes";
 
 const todoApi: TodoApi = {
@@ -22,6 +24,7 @@ const todoApi: TodoApi = {
   updateTodo: (request: UpdateTodoRequest) => ipcRenderer.invoke("todo:update", request),
   deleteTodo: (request: DeleteTodoRequest) => ipcRenderer.invoke("todo:delete", request),
   reorderTodo: (request: ReorderTodoRequest) => ipcRenderer.invoke("todo:reorder", request),
+  moveTodo: (request: MoveTodoRequest) => ipcRenderer.invoke("todo:move", request),
   saveReview: (request: SaveTodoReviewRequest) => ipcRenderer.invoke("todo:save-review", request),
   removeTodoList: (listId: string) => ipcRenderer.invoke("todo:remove", listId),
   revealFile: (listId: string) => ipcRenderer.invoke("todo:reveal", listId),
@@ -29,7 +32,10 @@ const todoApi: TodoApi = {
     ipcRenderer.invoke("todo:import-markdown", request),
   exportMarkdown: (listId: string) => ipcRenderer.invoke("todo:export-markdown", listId),
   saveMarkdownToLocal: (request: SaveMarkdownToLocalRequest) =>
-    ipcRenderer.invoke("todo:import-markdown", request)
+    ipcRenderer.invoke("todo:import-markdown", request),
+  readLocalMirrorFiles: () => ipcRenderer.invoke("todo:read-local-mirror"),
+  writeLocalMirrorFile: (request: WriteLocalMirrorFileRequest) =>
+    ipcRenderer.invoke("todo:write-local-mirror", request)
 };
 
 contextBridge.exposeInMainWorld("todoApi", todoApi);

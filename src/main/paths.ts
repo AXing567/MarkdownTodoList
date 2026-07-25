@@ -15,3 +15,9 @@ export function getRegistryPath(): string {
   mkdirSync(dataDir, { recursive: true });
   return join(dataDir, "todolist-registry.json");
 }
+
+export function getLocalMirrorDir(): string {
+  const mirrorDir = join(app.getPath("documents"), "Markdown TodoList Backup");
+  mkdirSync(mirrorDir, { recursive: true });
+  return mirrorDir;
+}

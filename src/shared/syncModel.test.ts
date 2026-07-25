@@ -3,11 +3,263 @@ import {
   applySyncOperation,
   createEmptySnapshot,
   exportListToMarkdown,
+  reconcileScheduledRecurringSnapshot,
   SyncModelError
 } from "./syncModel";
-import type { SyncOperation } from "./todoTypes";
+import type { SyncOperation, SyncServerSnapshot, TodoItem } from "./todoTypes";
 
 describe("syncModel", () => {
+  it("treats a replayed add operation as idempotent", () => {
+    const created = applySyncOperation(createEmptySnapshot(), {
+      id: "create-idempotent-list",
+      type: "createList",
+      createdAt: "2026-07-21T00:00:00.000Z",
+      payload: { listId: "idempotent-list", name: "Idempotent" }
+    });
+    const addTodo: SyncOperation = {
+      id: "add-idempotent-todo",
+      type: "addTodo",
+      createdAt: "2026-07-21T00:01:00.000Z",
+      payload: {
+        listId: "idempotent-list",
+        todoId: "same-todo-id",
+        priority: "P0",
+        text: "Only once"
+      }
+    };
+
+    const added = applySyncOperation(created, addTodo);
+    const replayed = applySyncOperation(added, {
+      ...addTodo,
+      id: "replay-with-different-operation-id",
+      payload: { ...addTodo.payload, text: "Replay must not replace the first record" }
+    });
+    const updated = applySyncOperation(replayed, {
+      id: "update-after-replay",
+      type: "updateTodo",
+      createdAt: "2026-07-21T00:02:00.000Z",
+      payload: {
+        listId: "idempotent-list",
+        todoId: "same-todo-id",
+        text: "Updated after replay"
+      }
+    });
+
+    expect(replayed).toBe(added);
+    expect(replayed.lists[0]?.todos).toEqual([
+      expect.objectContaining({ id: "same-todo-id", text: "Only once" })
+    ]);
+    expect(updated.lists[0]?.todos).toEqual([
+      expect.objectContaining({
+        id: "same-todo-id",
+        text: "Updated after replay",
+        version: updated.version
+      })
+    ]);
+  });
+
+  it("rejects inconsistent scheduled occurrence identity", () => {
+    const snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "create-series-validation",
+      type: "createList",
+      createdAt: "2026-07-16T00:00:00.000Z",
+      payload: { listId: "series-validation", name: "Reports" }
+    });
+    const operation: SyncOperation = {
+      id: "add-invalid-series",
+      type: "addTodo",
+      createdAt: "2026-07-16T00:01:00.000Z",
+      payload: {
+        listId: "series-validation",
+        todoId: "report-source",
+        priority: "P1",
+        text: "Submit report",
+        dueDate: "2026-07-15",
+        recurrence: { unit: "week", interval: 1, weekdays: [3, 5] },
+        recurrenceSeries: {
+          id: "series-report",
+          anchorDate: "2026-07-15",
+          occurrenceDate: "2026-07-15"
+        },
+        recurrenceKey: "series-report:2026-07-17"
+      }
+    };
+
+    expect(() => applySyncOperation(snapshot, operation)).toThrowError(
+      expect.objectContaining({ code: "INVALID_RECURRENCE" })
+    );
+    expect(() =>
+      applySyncOperation(snapshot, {
+        ...operation,
+        id: "add-invalid-series-date",
+        payload: {
+          ...operation.payload,
+          dueDate: "2026-07-16",
+          recurrenceKey: "series-report:2026-07-15"
+        }
+      })
+    ).toThrowError(expect.objectContaining({ code: "INVALID_RECURRENCE" }));
+
+    const validSnapshot = applySyncOperation(snapshot, {
+      ...operation,
+      id: "add-valid-series",
+      payload: {
+        ...operation.payload,
+        recurrenceKey: "series-report:2026-07-15"
+      }
+    });
+    expect(() =>
+      applySyncOperation(validSnapshot, {
+        id: "update-invalid-series-date",
+        type: "updateTodo",
+        createdAt: "2026-07-16T00:02:00.000Z",
+        payload: {
+          listId: "series-validation",
+          todoId: "report-source",
+          text: "Submit report",
+          dueDate: "2026-07-16"
+        }
+      })
+    ).toThrowError(expect.objectContaining({ code: "INVALID_RECURRENCE" }));
+  });
+
+  it("materializes Wednesday and Friday independently", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "create-multi-weekday",
+      type: "createList",
+      createdAt: "2026-07-16T00:00:00.000Z",
+      payload: { listId: "multi", name: "Reports" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "add-multi-weekday",
+      type: "addTodo",
+      createdAt: "2026-07-16T00:01:00.000Z",
+      payload: {
+        listId: "multi",
+        todoId: "report-source",
+        priority: "P1",
+        text: "Submit report",
+        dueDate: "2026-07-15",
+        recurrence: {
+          unit: "week",
+          interval: 1,
+          weekdays: [3, 5],
+          timeZone: "Asia/Shanghai"
+        },
+        recurrenceSeries: {
+          id: "series-report",
+          anchorDate: "2026-07-15",
+          occurrenceDate: "2026-07-15"
+        },
+        reminder: { offsetDays: 0, time: "09:00" }
+      }
+    });
+
+    expect(snapshot.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual([
+      "2026-07-15",
+      "2026-07-17",
+      "2026-07-22"
+    ]);
+
+    snapshot = applySyncOperation(snapshot, {
+      id: "complete-wednesday",
+      type: "toggleTodo",
+      createdAt: "2026-07-16T00:02:00.000Z",
+      payload: {
+        listId: "multi",
+        todoId: "report-source",
+        completed: true,
+        completedAt: "2026-07-16T08:02:00+08:00"
+      }
+    });
+
+    expect(snapshot.lists[0]?.todos.find((todo) => todo.dueDate === "2026-07-17")).toEqual(
+      expect.objectContaining({ completed: false, recurrenceKey: "series-report:2026-07-17" })
+    );
+
+    const friday = snapshot.lists[0]?.todos.find((todo) => todo.dueDate === "2026-07-17");
+    if (!friday) throw new Error("Expected Friday occurrence");
+    snapshot = applySyncOperation(snapshot, {
+      id: "delete-friday",
+      type: "deleteTodo",
+      createdAt: "2026-07-16T00:03:00.000Z",
+      payload: { listId: "multi", todoId: friday.id }
+    });
+    expect(snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-07-17")).toBe(false);
+    expect(
+      snapshot.lists[0]?.todos.some((todo) =>
+        todo.recurrence?.skippedDates?.includes("2026-07-17")
+      )
+    ).toBe(true);
+
+    snapshot = applySyncOperation(snapshot, {
+      id: "stop-series",
+      type: "updateTodo",
+      createdAt: "2026-07-16T00:04:00.000Z",
+      payload: {
+        listId: "multi",
+        todoId: "report-source",
+        text: "Submit report",
+        recurrence: null,
+        recurrenceSeries: null
+      }
+    });
+    expect(snapshot.lists[0]?.todos).toHaveLength(1);
+    expect(snapshot.lists[0]?.todos[0]?.recurrenceSeries).toBeUndefined();
+  });
+
+  it("converges old remote snapshots with surplus future occurrences", () => {
+    const recurrence = {
+      unit: "week" as const,
+      interval: 1,
+      weekdays: [1] as const,
+      timeZone: "Asia/Shanghai"
+    };
+    const todos: TodoItem[] = ["2026-07-20", "2026-07-27", "2026-08-03"].map(
+      (occurrenceDate, index) => ({
+        id: index === 0 ? "source" : `recurring-series-monday-${occurrenceDate.replaceAll("-", "")}`,
+        priority: "P2",
+        text: "Fill report form",
+        completed: false,
+        dueDate: occurrenceDate,
+        recurrence: { ...recurrence, weekdays: [...recurrence.weekdays] },
+        recurrenceSeries: {
+          id: "series-monday",
+          anchorDate: "2026-07-20",
+          occurrenceDate
+        },
+        recurrenceKey: `series-monday:${occurrenceDate}`
+      })
+    );
+    const snapshot: SyncServerSnapshot = {
+      version: 8,
+      lists: [
+        {
+          id: "legacy-series",
+          name: "Reports",
+          filePath: "remote://legacy-series",
+          storage: "remote",
+          updatedAt: "2026-07-19T00:00:00.000Z",
+          version: 8,
+          todos
+        }
+      ]
+    };
+
+    const first = reconcileScheduledRecurringSnapshot(
+      snapshot,
+      new Date("2026-07-20T00:00:00.000Z")
+    );
+    const second = reconcileScheduledRecurringSnapshot(
+      first,
+      new Date("2026-07-20T00:00:00.000Z")
+    );
+
+    expect(first.version).toBe(9);
+    expect(first.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual(["2026-07-20"]);
+    expect(second).toBe(first);
+  });
+
   it("creates one next occurrence for repeated remote completion operations", () => {
     let snapshot = applySyncOperation(createEmptySnapshot(), {
       id: "create",
@@ -376,6 +628,103 @@ describe("syncModel", () => {
     }
 
     expect(snapshot.lists[0]?.todos.map((todo) => todo.id)).toEqual(["todo-2", "todo-1"]);
+  });
+
+  it("moves a root family atomically across priorities", () => {
+    let snapshot = createEmptySnapshot();
+    const operations: SyncOperation[] = [
+      {
+        id: "create",
+        type: "createList",
+        createdAt: "2026-07-15T08:00:00.000Z",
+        payload: { listId: "list", name: "Move" }
+      },
+      {
+        id: "parent",
+        type: "addTodo",
+        createdAt: "2026-07-15T08:01:00.000Z",
+        payload: { listId: "list", todoId: "parent", priority: "P1", text: "Parent" }
+      },
+      {
+        id: "child",
+        type: "addTodo",
+        createdAt: "2026-07-15T08:02:00.000Z",
+        payload: {
+          listId: "list",
+          todoId: "child",
+          parentId: "parent",
+          priority: "P1",
+          text: "Child"
+        }
+      },
+      {
+        id: "target",
+        type: "addTodo",
+        createdAt: "2026-07-15T08:03:00.000Z",
+        payload: { listId: "list", todoId: "target", priority: "P2", text: "Target" }
+      },
+      {
+        id: "move",
+        type: "moveTodo",
+        createdAt: "2026-07-15T08:04:00.000Z",
+        payload: {
+          listId: "list",
+          todoId: "parent",
+          targetPriority: "P2",
+          targetTodoId: "target"
+        }
+      }
+    ];
+    for (const operation of operations) snapshot = applySyncOperation(snapshot, operation);
+
+    expect(snapshot.lists[0]?.todos.map((todo) => todo.id)).toEqual([
+      "parent",
+      "child",
+      "target"
+    ]);
+    expect(snapshot.lists[0]?.todos.map((todo) => todo.priority)).toEqual([
+      "P2",
+      "P2",
+      "P2"
+    ]);
+    expect(snapshot.lists[0]?.todos[1]?.parentId).toBe("parent");
+  });
+
+  it("rejects independent child moves", () => {
+    let snapshot = createEmptySnapshot();
+    snapshot = applySyncOperation(snapshot, {
+      id: "create",
+      type: "createList",
+      createdAt: "2026-07-15T08:00:00.000Z",
+      payload: { listId: "list", name: "Move" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "parent",
+      type: "addTodo",
+      createdAt: "2026-07-15T08:01:00.000Z",
+      payload: { listId: "list", todoId: "parent", priority: "P0", text: "Parent" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "child",
+      type: "addTodo",
+      createdAt: "2026-07-15T08:02:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "child",
+        parentId: "parent",
+        priority: "P0",
+        text: "Child"
+      }
+    });
+
+    expect(() =>
+      applySyncOperation(snapshot, {
+        id: "move",
+        type: "moveTodo",
+        createdAt: "2026-07-15T08:03:00.000Z",
+        payload: { listId: "list", todoId: "child", targetPriority: "P2" }
+      })
+    ).toThrow("子待办需要跟随父待办移动");
   });
 
   it("records created and completed dates for remote todo operations", () => {

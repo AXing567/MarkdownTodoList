@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import {
   createEmptyMarkdown,
+  createTodoMetadataLine,
   createTodoMarkdownLines,
   createTodoReviewMetadataLine,
   getTodoDateMetadata,
@@ -16,7 +17,9 @@ import {
 } from "../shared/markdownFormat";
 import {
   createNextRecurringMetadata,
-  normalizeTodoRecurrence
+  normalizeTodoRecurrence,
+  normalizeTodoRecurrenceSeries,
+  reconcileScheduledRecurringTodos
 } from "../shared/recurrence";
 import {
   PRIORITIES,
@@ -25,6 +28,7 @@ import {
   type TodoItem,
   type TodoReminder,
   type TodoRecurrence,
+  type TodoRecurrenceSeries,
   type TodoReviewRecord
 } from "../shared/todoTypes";
 import { AppError } from "./errors";
@@ -34,7 +38,12 @@ const anyHeadingPattern = /^#{1,6}\s+/;
 export { createEmptyMarkdown, parseMarkdown };
 
 export async function readTodoFile(filePath: string): Promise<TodoItem[]> {
-  return parseMarkdown(await readFile(filePath, "utf8"));
+  const content = await readFile(filePath, "utf8");
+  const reconciled = reconcileScheduledContent(content);
+  if (reconciled !== content) {
+    await writeFile(filePath, reconciled, "utf8");
+  }
+  return parseMarkdown(reconciled);
 }
 
 export async function readTodoReviews(filePath: string): Promise<TodoReviewRecord[]> {
@@ -86,7 +95,9 @@ export async function addTodoToFile(
     throw new AppError("INVALID_REMINDER", "提醒规则无效。");
   }
   const content = await readFile(filePath, "utf8").catch(() => createEmptyMarkdown());
-  const nextContent = insertTodo(content, priority, normalizedText, normalizedMetadata, parentId);
+  const nextContent = reconcileScheduledContent(
+    insertTodo(content, priority, normalizedText, normalizedMetadata, parentId)
+  );
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
@@ -125,8 +136,9 @@ export async function setTodoCompletedInFile(
       );
     }
   }
-  await writeFile(filePath, nextContent, "utf8");
-  return parseMarkdown(nextContent);
+  const reconciledContent = reconcileScheduledContent(nextContent);
+  await writeFile(filePath, reconciledContent, "utf8");
+  return parseMarkdown(reconciledContent);
 }
 
 export async function updateTodoTextInFile(
@@ -135,12 +147,22 @@ export async function updateTodoTextInFile(
   text: string,
   dueDate?: string | null,
   recurrence?: TodoRecurrence | null,
-  reminder?: TodoReminder | null
+  reminder?: TodoReminder | null,
+  recurrenceSeries?: TodoRecurrenceSeries | null
 ): Promise<TodoItem[]> {
   const normalizedText = normalizeText(text);
-  const content = await readFile(filePath, "utf8");
+  const originalContent = await readFile(filePath, "utf8");
+  const originalTodo = requireTodo(parseMarkdown(originalContent), todoId);
+  const content = prepareRecurringSeriesUpdate(
+    originalContent,
+    originalTodo,
+    recurrenceSeries
+  );
   const parsed = parseMarkdownWithLines(content);
-  const todo = requireTodo(parsed.todos, todoId);
+  const todo =
+    (originalTodo.recurrenceKey
+      ? parsed.todos.find((item) => item.recurrenceKey === originalTodo.recurrenceKey)
+      : undefined) ?? requireTodo(parsed.todos, todoId);
   const metadata = getTodoDateMetadata(todo);
   if (dueDate !== undefined) {
     if (dueDate) metadata.dueDate = dueDate;
@@ -158,6 +180,19 @@ export async function updateTodoTextInFile(
         throw new AppError("INVALID_RECURRENCE", "重复规则无效。");
       }
       metadata.recurrence = normalizedRecurrence;
+    }
+  }
+  if (recurrenceSeries !== undefined) {
+    if (recurrenceSeries === null) {
+      delete metadata.recurrenceSeries;
+      delete metadata.recurrenceKey;
+    } else {
+      const normalizedSeries = normalizeTodoRecurrenceSeries(recurrenceSeries);
+      if (!normalizedSeries) {
+        throw new AppError("INVALID_RECURRENCE", "重复系列无效。");
+      }
+      metadata.recurrenceSeries = normalizedSeries;
+      metadata.recurrenceKey = `${normalizedSeries.id}:${normalizedSeries.occurrenceDate}`;
     }
   }
   if (reminder !== undefined) {
@@ -178,7 +213,9 @@ export async function updateTodoTextInFile(
     }
   }
 
-  const nextContent = replaceTodoBlock(parsed.lines, todo, todo.completed, normalizedText, metadata);
+  const nextContent = reconcileScheduledContent(
+    replaceTodoBlock(parsed.lines, todo, todo.completed, normalizedText, metadata)
+  );
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
@@ -186,12 +223,40 @@ export async function updateTodoTextInFile(
 export async function deleteTodoFromFile(filePath: string, todoId: string): Promise<TodoItem[]> {
   const content = await readFile(filePath, "utf8");
   const parsed = parseMarkdownWithLines(content);
-  requireTodo(parsed.todos, todoId);
+  const todo = requireTodo(parsed.todos, todoId);
   const idsToDelete = collectDescendantIds(parsed.todos, todoId);
+  const updatedSeriesMetadata = new Map<string, TodoDateMetadata>();
+  if (todo.recurrenceSeries) {
+    for (const item of parsed.todos) {
+      if (
+        idsToDelete.has(item.id) ||
+        item.recurrenceSeries?.id !== todo.recurrenceSeries.id ||
+        !item.recurrence?.weekdays?.length
+      ) {
+        continue;
+      }
+      const metadata = getTodoDateMetadata(item);
+      metadata.recurrence = {
+        ...item.recurrence,
+        skippedDates: [
+          ...new Set([
+            ...(item.recurrence.skippedDates ?? []),
+            todo.recurrenceSeries.occurrenceDate
+          ])
+        ].sort()
+      };
+      updatedSeriesMetadata.set(item.id, metadata);
+    }
+  }
   const nextLines = parsed.lines
     .filter((line) => !line.todoId || !idsToDelete.has(line.todoId))
-    .map((line) => line.raw);
-  const nextContent = normalizeTrailingNewline(nextLines.join("\n"));
+    .map((line) => {
+      const metadata = line.todoId ? updatedSeriesMetadata.get(line.todoId) : undefined;
+      if (!metadata || line.todoLinePart !== "metadata") return line.raw;
+      const metadataLine = createTodoMetadataLine(metadata);
+      return metadataLine ? `${line.indent}${metadataLine}` : line.raw;
+    });
+  const nextContent = reconcileScheduledContent(normalizeTrailingNewline(nextLines.join("\n")));
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }
@@ -227,6 +292,72 @@ export async function reorderTodoInFile(
 
   const nextLines = linesWithoutTodo.map((line) => line.raw);
   nextLines.splice(targetIndex, 0, ...todoBlock);
+  const nextContent = normalizeTrailingNewline(nextLines.join("\n"));
+  await writeFile(filePath, nextContent, "utf8");
+  return parseMarkdown(nextContent);
+}
+
+export async function moveTodoInFile(
+  filePath: string,
+  todoId: string,
+  targetPriority: Priority,
+  targetTodoId?: string
+): Promise<TodoItem[]> {
+  const content = ensurePrioritySections(await readFile(filePath, "utf8"));
+  const parsed = parseMarkdownWithLines(content);
+  const todo = requireTodo(parsed.todos, todoId);
+  if (todo.parentId) {
+    throw new AppError("INVALID_TODO_MOVE", "子待办需要跟随父待办移动。");
+  }
+
+  const movingIds = collectDescendantIds(parsed.todos, todoId);
+  const targetTodo = targetTodoId ? requireTodo(parsed.todos, targetTodoId) : null;
+  if (
+    targetTodo &&
+    (movingIds.has(targetTodo.id) || targetTodo.parentId || targetTodo.priority !== targetPriority)
+  ) {
+    throw new AppError("INVALID_TODO_MOVE", "目标位置不支持这次移动。");
+  }
+
+  const movingLines = parsed.lines
+    .filter((line) => line.todoId && movingIds.has(line.todoId))
+    .map((line) => line.raw);
+  const remainingLines = parsed.lines.filter(
+    (line) => !line.todoId || !movingIds.has(line.todoId)
+  );
+
+  let insertAt = -1;
+  if (targetTodo) {
+    insertAt = remainingLines.findIndex(
+      (line) => line.todoId === targetTodo.id && line.todoLinePart === "task"
+    );
+  } else {
+    const headingIndex = remainingLines.findIndex(
+      (line) => line.raw.trim() === `# ${targetPriority}`
+    );
+    if (headingIndex >= 0) {
+      insertAt = remainingLines.length;
+      for (let index = headingIndex + 1; index < remainingLines.length; index += 1) {
+        if (anyHeadingPattern.test(remainingLines[index]?.raw ?? "")) {
+          insertAt = index;
+          break;
+        }
+      }
+      while (
+        insertAt > headingIndex + 1 &&
+        (remainingLines[insertAt - 1]?.raw ?? "").trim() === ""
+      ) {
+        insertAt -= 1;
+      }
+    }
+  }
+
+  if (insertAt < 0) {
+    throw new AppError("INVALID_TODO_MOVE", "没有找到目标优先级位置。");
+  }
+
+  const nextLines = remainingLines.map((line) => line.raw);
+  nextLines.splice(insertAt, 0, ...movingLines);
   const nextContent = normalizeTrailingNewline(nextLines.join("\n"));
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
@@ -345,6 +476,80 @@ function normalizeText(text: string): string {
   } catch {
     throw new AppError("EMPTY_TODO", "待办内容不能为空。");
   }
+}
+
+function reconcileScheduledContent(content: string, now = new Date()): string {
+  const parsed = parseMarkdownWithLines(content);
+  const result = reconcileScheduledRecurringTodos(parsed.todos, now);
+  if (result.created.length === 0 && result.removedTodoIds.length === 0) return content;
+
+  const removedTodoIds = new Set(result.removedTodoIds);
+  let nextContent = result.removedTodoIds.length > 0
+    ? normalizeTrailingNewline(
+        parsed.lines
+          .filter((line) => !line.todoId || !removedTodoIds.has(line.todoId))
+          .map((line) => line.raw)
+          .join("\n")
+      )
+    : content;
+  for (const todo of result.created) {
+    nextContent = insertTodo(
+      nextContent,
+      todo.priority,
+      todo.text,
+      getTodoDateMetadata(todo),
+      todo.parentId
+    );
+  }
+  return nextContent;
+}
+
+function prepareRecurringSeriesUpdate(
+  content: string,
+  source: TodoItem,
+  nextSeries: TodoRecurrenceSeries | null | undefined
+): string {
+  if (nextSeries === undefined || !source.recurrenceSeries) return content;
+  const parsed = parseMarkdownWithLines(content);
+  const idsToRemove = new Set<string>();
+  for (const todo of parsed.todos) {
+    if (
+      todo.id !== source.id &&
+      todo.recurrenceSeries?.id === source.recurrenceSeries.id &&
+      !todo.completed &&
+      todo.recurrenceSeries.occurrenceDate > source.recurrenceSeries.occurrenceDate
+    ) {
+      for (const id of collectDescendantIds(parsed.todos, todo.id)) idsToRemove.add(id);
+    }
+  }
+
+  const stoppedMetadata = new Map<string, TodoDateMetadata>();
+  if (nextSeries === null) {
+    for (const todo of parsed.todos) {
+      if (
+        todo.id === source.id ||
+        idsToRemove.has(todo.id) ||
+        todo.recurrenceSeries?.id !== source.recurrenceSeries.id
+      ) {
+        continue;
+      }
+      const metadata = getTodoDateMetadata(todo);
+      delete metadata.recurrence;
+      delete metadata.recurrenceSeries;
+      delete metadata.recurrenceKey;
+      stoppedMetadata.set(todo.id, metadata);
+    }
+  }
+
+  const lines = parsed.lines
+    .filter((line) => !line.todoId || !idsToRemove.has(line.todoId))
+    .map((line) => {
+      const metadata = line.todoId ? stoppedMetadata.get(line.todoId) : undefined;
+      if (!metadata || line.todoLinePart !== "metadata") return line.raw;
+      const metadataLine = createTodoMetadataLine(metadata);
+      return metadataLine ? `${line.indent}${metadataLine}` : "";
+    });
+  return normalizeTrailingNewline(lines.join("\n"));
 }
 
 export function createUntitledFileName(name: string): string {

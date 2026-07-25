@@ -5,7 +5,9 @@ import {
   renderMarkdown
 } from "./markdownFormat";
 import {
+  PRIORITIES,
   type ExportMarkdownResponse,
+  type Priority,
   type SyncOperation,
   type SyncServerSnapshot,
   type TodoItem,
@@ -14,7 +16,9 @@ import {
 } from "./todoTypes";
 import {
   createNextRecurringMetadata,
-  normalizeTodoRecurrence
+  normalizeTodoRecurrence,
+  normalizeTodoRecurrenceSeries,
+  reconcileScheduledRecurringTodos
 } from "./recurrence";
 import { normalizeTodoReminder } from "./reminder";
 
@@ -32,6 +36,8 @@ export type SyncModelErrorCode =
   | "INVALID_REVIEW_DATE"
   | "INVALID_RECURRENCE"
   | "INVALID_REMINDER"
+  | "INVALID_TODO_MOVE"
+  | "IDEMPOTENCY_CONFLICT"
   | "BACKUP_NOT_FOUND"
   | "INVALID_MARKDOWN";
 
@@ -82,6 +88,9 @@ export function applySyncOperation(
     }
     case "addTodo": {
       const list = requireList(lists, operation.payload.listId);
+      if (list.todos.some((todo) => todo.id === operation.payload.todoId)) {
+        return snapshot;
+      }
       const text = normalizeTodoTextForModel(operation.payload.text);
       const parent = operation.payload.parentId
         ? requireTodo(list, operation.payload.parentId)
@@ -108,8 +117,34 @@ export function applySyncOperation(
         }
         todo.recurrence = recurrence;
       }
+      if (operation.payload.recurrenceSeries) {
+        const recurrenceSeries = normalizeTodoRecurrenceSeries(
+          operation.payload.recurrenceSeries
+        );
+        if (
+          !recurrenceSeries ||
+          !todo.recurrence?.weekdays?.length ||
+          todo.dueDate !== recurrenceSeries.occurrenceDate
+        ) {
+          throw new SyncModelError("INVALID_RECURRENCE", "重复系列无效");
+        }
+        todo.recurrenceSeries = recurrenceSeries;
+        todo.recurrenceKey = `${recurrenceSeries.id}:${recurrenceSeries.occurrenceDate}`;
+      }
       if (operation.payload.recurrenceKey) {
+        if (
+          todo.recurrenceSeries &&
+          operation.payload.recurrenceKey !== todo.recurrenceKey
+        ) {
+          throw new SyncModelError("INVALID_RECURRENCE", "重复系列标识无效");
+        }
         todo.recurrenceKey = operation.payload.recurrenceKey;
+      }
+      if (
+        todo.recurrenceKey &&
+        list.todos.some((item) => item.recurrenceKey === todo.recurrenceKey)
+      ) {
+        throw new SyncModelError("INVALID_RECURRENCE", "重复系列实例已存在");
       }
       if (operation.payload.reminder) {
         if (!todo.dueDate) {
@@ -161,6 +196,30 @@ export function applySyncOperation(
     case "updateTodo": {
       const list = requireList(lists, operation.payload.listId);
       const todo = requireTodo(list, operation.payload.todoId);
+      const previousSeries = todo.recurrenceSeries ? { ...todo.recurrenceSeries } : undefined;
+      if (operation.payload.recurrenceSeries !== undefined && previousSeries) {
+        const idsToRemove = new Set<string>();
+        for (const item of list.todos) {
+          if (
+            item.id !== todo.id &&
+            item.recurrenceSeries?.id === previousSeries.id &&
+            !item.completed &&
+            item.recurrenceSeries.occurrenceDate > previousSeries.occurrenceDate
+          ) {
+            for (const id of collectDescendantIds(list.todos, item.id)) idsToRemove.add(id);
+          }
+        }
+        list.todos = list.todos.filter((item) => !idsToRemove.has(item.id));
+        if (operation.payload.recurrenceSeries === null) {
+          for (const item of list.todos) {
+            if (item.id === todo.id || item.recurrenceSeries?.id !== previousSeries.id) continue;
+            delete item.recurrence;
+            delete item.recurrenceSeries;
+            delete item.recurrenceKey;
+            touchTodo(item, timestamp, version);
+          }
+        }
+      }
       todo.text = normalizeTodoTextForModel(operation.payload.text);
       if (operation.payload.dueDate !== undefined) {
         if (operation.payload.dueDate) {
@@ -173,12 +232,29 @@ export function applySyncOperation(
       if (operation.payload.recurrence !== undefined) {
         if (operation.payload.recurrence === null) {
           delete todo.recurrence;
+          delete todo.recurrenceSeries;
+          delete todo.recurrenceKey;
         } else {
           const recurrence = normalizeTodoRecurrence(operation.payload.recurrence);
           if (!recurrence) {
             throw new SyncModelError("INVALID_RECURRENCE", "重复规则无效");
           }
           todo.recurrence = recurrence;
+        }
+      }
+      if (operation.payload.recurrenceSeries !== undefined) {
+        if (operation.payload.recurrenceSeries === null) {
+          delete todo.recurrenceSeries;
+          delete todo.recurrenceKey;
+        } else {
+          const recurrenceSeries = normalizeTodoRecurrenceSeries(
+            operation.payload.recurrenceSeries
+          );
+          if (!recurrenceSeries || !todo.recurrence?.weekdays?.length) {
+            throw new SyncModelError("INVALID_RECURRENCE", "重复系列无效");
+          }
+          todo.recurrenceSeries = recurrenceSeries;
+          todo.recurrenceKey = `${recurrenceSeries.id}:${recurrenceSeries.occurrenceDate}`;
         }
       }
       if (operation.payload.reminder !== undefined) {
@@ -195,13 +271,46 @@ export function applySyncOperation(
           todo.reminder = reminder;
         }
       }
+      if (
+        todo.recurrenceSeries &&
+        (
+          !todo.recurrence?.weekdays?.length ||
+          todo.dueDate !== todo.recurrenceSeries.occurrenceDate ||
+          todo.recurrenceKey !==
+            `${todo.recurrenceSeries.id}:${todo.recurrenceSeries.occurrenceDate}`
+        )
+      ) {
+        throw new SyncModelError("INVALID_RECURRENCE", "重复系列实例无效");
+      }
       touchTodo(todo, timestamp, version);
       touchList(list, timestamp, version);
       break;
     }
     case "deleteTodo": {
       const list = requireList(lists, operation.payload.listId);
+      const sourceTodo = list.todos.find((todo) => todo.id === operation.payload.todoId);
       const idsToDelete = collectDescendantIds(list.todos, operation.payload.todoId);
+      if (sourceTodo?.recurrenceSeries) {
+        for (const todo of list.todos) {
+          if (
+            idsToDelete.has(todo.id) ||
+            todo.recurrenceSeries?.id !== sourceTodo.recurrenceSeries.id ||
+            !todo.recurrence?.weekdays?.length
+          ) {
+            continue;
+          }
+          todo.recurrence = {
+            ...todo.recurrence,
+            skippedDates: [
+              ...new Set([
+                ...(todo.recurrence.skippedDates ?? []),
+                sourceTodo.recurrenceSeries.occurrenceDate
+              ])
+            ].sort()
+          };
+          touchTodo(todo, timestamp, version);
+        }
+      }
       const nextTodos = list.todos.filter((todo) => !idsToDelete.has(todo.id));
       if (nextTodos.length === list.todos.length) {
         if (options.tolerateMissingDelete) {
@@ -216,6 +325,17 @@ export function applySyncOperation(
     case "reorderTodo": {
       const list = requireList(lists, operation.payload.listId);
       list.todos = reorderTodos(list.todos, operation.payload.todoId, operation.payload.targetTodoId);
+      touchList(list, timestamp, version);
+      break;
+    }
+    case "moveTodo": {
+      const list = requireList(lists, operation.payload.listId);
+      list.todos = moveTodos(
+        list.todos,
+        operation.payload.todoId,
+        operation.payload.targetPriority,
+        operation.payload.targetTodoId
+      );
       touchList(list, timestamp, version);
       break;
     }
@@ -266,6 +386,19 @@ export function applySyncOperation(
     }
   }
 
+  for (const list of lists) {
+    const reconciled = reconcileScheduledRecurringTodos(
+      list.todos,
+      new Date(timestamp),
+      undefined,
+      version
+    );
+    if (reconciled.created.length > 0 || reconciled.removedTodoIds.length > 0) {
+      list.todos = reconciled.todos;
+      touchList(list, timestamp, version);
+    }
+  }
+
   return { version, lists };
 }
 
@@ -278,6 +411,30 @@ export function applySyncOperations(
     (currentSnapshot, operation) => applySyncOperation(currentSnapshot, operation, options),
     snapshot
   );
+}
+
+export function reconcileScheduledRecurringSnapshot(
+  snapshot: SyncServerSnapshot,
+  now = new Date()
+): SyncServerSnapshot {
+  const version = snapshot.version + 1;
+  const timestamp = now.toISOString();
+  let changed = false;
+  const lists = snapshot.lists.map((document) => {
+    const list = cloneList(document);
+    const reconciled = reconcileScheduledRecurringTodos(
+      list.todos,
+      now,
+      undefined,
+      version
+    );
+    if (reconciled.created.length === 0 && reconciled.removedTodoIds.length === 0) return list;
+    changed = true;
+    list.todos = reconciled.todos;
+    touchList(list, timestamp, version);
+    return list;
+  });
+  return changed ? { version, lists } : snapshot;
 }
 
 export function createSummaryFromDocument(document: TodoListDocument): TodoListSummary {
@@ -312,9 +469,25 @@ export function createClientId(prefix: string): string {
 function cloneList(list: TodoListDocument): TodoListDocument {
   return {
     ...list,
-    todos: list.todos.map((todo) => ({ ...todo })),
+    todos: list.todos.map(cloneTodo),
     reviews: (list.reviews ?? []).map((review) => ({ ...review }))
   };
+}
+
+function cloneTodo(todo: TodoItem): TodoItem {
+  const clone: TodoItem = { ...todo };
+  if (todo.recurrence) {
+    clone.recurrence = { ...todo.recurrence };
+    if (todo.recurrence.weekdays) {
+      clone.recurrence.weekdays = [...todo.recurrence.weekdays];
+    }
+    if (todo.recurrence.skippedDates) {
+      clone.recurrence.skippedDates = [...todo.recurrence.skippedDates];
+    }
+  }
+  if (todo.recurrenceSeries) clone.recurrenceSeries = { ...todo.recurrenceSeries };
+  if (todo.reminder) clone.reminder = { ...todo.reminder };
+  return clone;
 }
 
 function upsertList(lists: TodoListDocument[], list: TodoListDocument): void {
@@ -374,6 +547,68 @@ function reorderTodos(
   }
 
   nextTodos.splice(targetIndex, 0, ...movingTodos);
+  return nextTodos;
+}
+
+function moveTodos(
+  todos: TodoItem[],
+  todoId: string,
+  targetPriority: Priority,
+  targetTodoId?: string
+): TodoItem[] {
+  if (!PRIORITIES.includes(targetPriority)) {
+    throw new SyncModelError("INVALID_TODO_MOVE", "目标优先级无效");
+  }
+
+  const todo = todos.find((item) => item.id === todoId);
+  if (!todo || todo.parentId) {
+    throw new SyncModelError("INVALID_TODO_MOVE", "子待办需要跟随父待办移动");
+  }
+
+  const movingIds = collectDescendantIds(todos, todoId);
+  const targetTodo = targetTodoId
+    ? todos.find((item) => item.id === targetTodoId)
+    : undefined;
+  if (
+    targetTodoId &&
+    (!targetTodo ||
+      movingIds.has(targetTodo.id) ||
+      targetTodo.parentId ||
+      targetTodo.priority !== targetPriority)
+  ) {
+    throw new SyncModelError("INVALID_TODO_MOVE", "目标位置不支持这次移动");
+  }
+
+  const movingTodos = todos
+    .filter((item) => movingIds.has(item.id))
+    .map((item) => ({ ...item, priority: targetPriority }));
+  const nextTodos = todos.filter((item) => !movingIds.has(item.id));
+  let insertAt: number;
+  if (targetTodo) {
+    insertAt = nextTodos.findIndex((item) => item.id === targetTodo.id);
+  } else {
+    let lastTargetIndex = -1;
+    for (let index = nextTodos.length - 1; index >= 0; index -= 1) {
+      if (nextTodos[index]?.priority === targetPriority) {
+        lastTargetIndex = index;
+        break;
+      }
+    }
+    if (lastTargetIndex >= 0) {
+      insertAt = lastTargetIndex + 1;
+    } else {
+      const targetPriorityIndex = PRIORITIES.indexOf(targetPriority);
+      const nextPriorityIndex = nextTodos.findIndex(
+        (item) => PRIORITIES.indexOf(item.priority) > targetPriorityIndex
+      );
+      insertAt = nextPriorityIndex >= 0 ? nextPriorityIndex : nextTodos.length;
+    }
+  }
+
+  if (insertAt < 0) {
+    throw new SyncModelError("INVALID_TODO_MOVE", "没有找到目标优先级位置");
+  }
+  nextTodos.splice(insertAt, 0, ...movingTodos);
   return nextTodos;
 }
 

@@ -1,6 +1,9 @@
 import type { TodoItem } from "../../shared/todoTypes";
 
 export type TodoDateFilter = "all" | "today" | "week" | "month" | "custom";
+export type TodoDateFilterField = "completedAt" | "createdAt";
+
+export const DEFAULT_TODO_DATE_FILTER_FIELD: TodoDateFilterField = "completedAt";
 
 export type ReviewDateRange = {
   start: string;
@@ -21,6 +24,16 @@ export type TodoHierarchySearchResult = {
   matchingIds: Set<string>;
 };
 
+export function deduplicateTodosById(todos: TodoItem[]): TodoItem[] {
+  const seenIds = new Set<string>();
+  const uniqueTodos = todos.filter((todo) => {
+    if (seenIds.has(todo.id)) return false;
+    seenIds.add(todo.id);
+    return true;
+  });
+  return uniqueTodos.length === todos.length ? todos : uniqueTodos;
+}
+
 export function getTodayDateKey(now = new Date()): string {
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, "0");
@@ -30,42 +43,51 @@ export function getTodayDateKey(now = new Date()): string {
 
 export function getTodoDateKey(value?: string): string | null {
   if (!value) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const timestamp = Date.parse(`${value}T00:00:00Z`);
+    return !Number.isNaN(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value
+      ? value
+      : null;
+  }
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : getTodayDateKey(date);
 }
 
 export function matchesDateFilter(
   todo: TodoItem,
+  dateField: TodoDateFilterField,
   filter: TodoDateFilter,
   today = getTodayDateKey(),
   customRange: ReviewDateRange = { start: today, end: today }
 ): boolean {
-  const createdDate = getTodoDateKey(todo.createdAt);
+  if (filter === "all") return true;
+
+  const todoDate = getTodoDateKey(todo[dateField]);
+  if (dateField === "completedAt" && (!todo.completed || !todoDate)) return false;
+
   switch (filter) {
     case "today":
-      return createdDate === today;
+      return todoDate === today;
     case "week": {
       const { start, end } = getWeekRange(today);
-      return Boolean(createdDate && createdDate >= start && createdDate <= end);
+      return Boolean(todoDate && todoDate >= start && todoDate <= end);
     }
     case "month":
-      return Boolean(createdDate && createdDate.startsWith(today.slice(0, 7)));
+      return Boolean(todoDate && todoDate.startsWith(today.slice(0, 7)));
     case "custom": {
       const start = customRange.start || today;
       const end = customRange.end || start;
       const normalizedRange = start <= end ? { start, end } : { start: end, end: start };
       return Boolean(
-        createdDate && createdDate >= normalizedRange.start && createdDate <= normalizedRange.end
+        todoDate && todoDate >= normalizedRange.start && todoDate <= normalizedRange.end
       );
     }
-    case "all":
-      return true;
   }
 }
 
 export function filterTodoHierarchy(
   todos: TodoItem[],
+  dateField: TodoDateFilterField,
   filter: TodoDateFilter,
   showCompleted: boolean,
   completionEffectIds: ReadonlySet<string> = new Set(),
@@ -75,12 +97,13 @@ export function filterTodoHierarchy(
   },
   expandedCompletedParentIds: ReadonlySet<string> = new Set()
 ): TodoItem[] {
+  const uniqueTodos = deduplicateTodosById(todos);
   const today = getTodayDateKey();
   const matchingIds = new Set(
-    todos
+    uniqueTodos
       .filter(
         (todo) =>
-          matchesDateFilter(todo, filter, today, customRange) &&
+          matchesDateFilter(todo, dateField, filter, today, customRange) &&
           (showCompleted ||
             !todo.completed ||
             completionEffectIds.has(todo.id) ||
@@ -91,14 +114,14 @@ export function filterTodoHierarchy(
   let addedParent = true;
   while (addedParent) {
     addedParent = false;
-    for (const todo of todos) {
+    for (const todo of uniqueTodos) {
       if (todo.parentId && matchingIds.has(todo.id) && !matchingIds.has(todo.parentId)) {
         matchingIds.add(todo.parentId);
         addedParent = true;
       }
     }
   }
-  return orderTodoHierarchy(todos.filter((todo) => matchingIds.has(todo.id)));
+  return orderTodoHierarchy(uniqueTodos.filter((todo) => matchingIds.has(todo.id)));
 }
 
 export function searchTodoHierarchy(
@@ -110,8 +133,9 @@ export function searchTodoHierarchy(
     return { todos: [], matchingIds: new Set() };
   }
 
+  const uniqueTodos = deduplicateTodosById(todos);
   const matchingIds = new Set(
-    todos
+    uniqueTodos
       .filter((todo) => todo.text.toLocaleLowerCase().includes(normalizedQuery))
       .map((todo) => todo.id)
   );
@@ -119,7 +143,7 @@ export function searchTodoHierarchy(
   let addedParent = true;
   while (addedParent) {
     addedParent = false;
-    for (const todo of todos) {
+    for (const todo of uniqueTodos) {
       if (todo.parentId && visibleIds.has(todo.id) && !visibleIds.has(todo.parentId)) {
         visibleIds.add(todo.parentId);
         addedParent = true;
@@ -128,15 +152,16 @@ export function searchTodoHierarchy(
   }
 
   return {
-    todos: orderTodoHierarchy(todos.filter((todo) => visibleIds.has(todo.id))),
+    todos: orderTodoHierarchy(uniqueTodos.filter((todo) => visibleIds.has(todo.id))),
     matchingIds
   };
 }
 
 export function orderTodoHierarchy(todos: TodoItem[]): TodoItem[] {
-  const ids = new Set(todos.map((todo) => todo.id));
+  const uniqueTodos = deduplicateTodosById(todos);
+  const ids = new Set(uniqueTodos.map((todo) => todo.id));
   const childrenByParent = new Map<string, TodoItem[]>();
-  for (const todo of todos) {
+  for (const todo of uniqueTodos) {
     if (todo.parentId && ids.has(todo.parentId)) {
       const children = childrenByParent.get(todo.parentId) ?? [];
       children.push(todo);
@@ -151,8 +176,8 @@ export function orderTodoHierarchy(todos: TodoItem[]): TodoItem[] {
     ordered.push(todo);
     for (const child of childrenByParent.get(todo.id) ?? []) append(child);
   };
-  for (const todo of todos.filter((item) => !item.parentId || !ids.has(item.parentId))) append(todo);
-  for (const todo of todos) append(todo);
+  for (const todo of uniqueTodos.filter((item) => !item.parentId || !ids.has(item.parentId))) append(todo);
+  for (const todo of uniqueTodos) append(todo);
   return ordered;
 }
 
@@ -160,6 +185,7 @@ export function createTodoReviewSummary(
   todos: TodoItem[],
   range: ReviewDateRange
 ): TodoReviewSummary {
+  const uniqueTodos = deduplicateTodosById(todos);
   const today = getTodayDateKey();
   const completeRange = { start: range.start || today, end: range.end || range.start || today };
   const normalizedRange = completeRange.start <= completeRange.end
@@ -171,13 +197,13 @@ export function createTodoReviewSummary(
   };
   return {
     range: normalizedRange,
-    created: todos.filter((todo) => inRange(todo.createdAt)),
-    completed: todos.filter((todo) => inRange(todo.completedAt)),
-    due: todos.filter((todo) => inRange(todo.dueDate)),
-    overdue: todos.filter(
+    created: uniqueTodos.filter((todo) => inRange(todo.createdAt)),
+    completed: uniqueTodos.filter((todo) => inRange(todo.completedAt)),
+    due: uniqueTodos.filter((todo) => inRange(todo.dueDate)),
+    overdue: uniqueTodos.filter(
       (todo) => !todo.completed && Boolean(todo.dueDate && todo.dueDate < normalizedRange.end)
     ),
-    open: todos.filter((todo) => !todo.completed)
+    open: uniqueTodos.filter((todo) => !todo.completed)
   };
 }
 

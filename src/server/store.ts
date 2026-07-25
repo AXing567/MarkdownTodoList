@@ -1,14 +1,19 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   applySyncOperations,
   createEmptySnapshot,
+  reconcileScheduledRecurringSnapshot,
   SyncModelError
 } from "../shared/syncModel";
+import { canonicalJson } from "../shared/canonicalJson";
 import {
+  DEFAULT_SYNC_BACKUP_RETENTION,
+  type SyncBackupPolicy,
   type SyncBackupReason,
   type SyncBackupRecord,
+  type SyncBackupRetention,
   type SyncBackupRestoreResponse,
   type SyncBackupSummary,
   type SyncOperation,
@@ -18,37 +23,39 @@ import {
 
 type StoreFile = {
   snapshot: SyncServerSnapshot;
+  operationReceipts: OperationReceipt[];
+};
+
+type OperationReceipt = {
+  id: string;
+  fingerprint: string;
 };
 
 type TodoStoreOptions = {
-  backupRetention?: number;
+  backupRetention?: number | Partial<SyncBackupRetention>;
+};
+
+export type ScheduledRecurrenceReconcileResponse = {
+  snapshot: SyncServerSnapshot;
+  changed: boolean;
 };
 
 export class TodoStore {
   private writeQueue = Promise.resolve();
+  private lastBackupCreatedAtMs = 0;
   private readonly backupDir: string;
-  private readonly backupRetention: number;
+  private readonly backupRetention: SyncBackupRetention;
 
   constructor(
     private readonly filePath: string,
     options: TodoStoreOptions = {}
   ) {
     this.backupDir = join(dirname(filePath), "backups");
-    this.backupRetention = Math.max(1, options.backupRetention ?? 30);
+    this.backupRetention = normalizeBackupRetention(options.backupRetention);
   }
 
   async readSnapshot(): Promise<SyncServerSnapshot> {
-    try {
-      const content = await readFile(this.filePath, "utf8");
-      const parsed = JSON.parse(content) as StoreFile;
-      if (!isSnapshot(parsed.snapshot)) {
-        return createEmptySnapshot();
-      }
-
-      return parsed.snapshot;
-    } catch {
-      return createEmptySnapshot();
-    }
+    return (await this.readStoreFile()).snapshot;
   }
 
   async applyOperations(operations: SyncOperation[]): Promise<SyncOperationResponse> {
@@ -60,12 +67,43 @@ export class TodoStore {
     }
 
     return this.enqueueWrite(async () => {
-      const snapshot = await this.readSnapshot();
+      const storeFile = await this.readStoreFile();
+      const snapshot = storeFile.snapshot;
+      const receiptById = new Map(
+        storeFile.operationReceipts.map((receipt) => [receipt.id, receipt])
+      );
+      const operationsToApply: SyncOperation[] = [];
+      for (const operation of operations) {
+        const fingerprint = createOperationFingerprint(operation);
+        const existingReceipt = receiptById.get(operation.id);
+        if (existingReceipt) {
+          if (existingReceipt.fingerprint !== fingerprint) {
+            throw new SyncModelError(
+              "IDEMPOTENCY_CONFLICT",
+              "同步操作标识已被其他内容使用"
+            );
+          }
+          continue;
+        }
+        receiptById.set(operation.id, { id: operation.id, fingerprint });
+        operationsToApply.push(operation);
+      }
+
+      if (operationsToApply.length === 0) {
+        return {
+          snapshot,
+          acceptedOperationIds: operations.map((operation) => operation.id)
+        };
+      }
+
       await this.createBackupFromSnapshot(snapshot, "pre-write");
-      const nextSnapshot = applySyncOperations(snapshot, operations, {
+      const nextSnapshot = applySyncOperations(snapshot, operationsToApply, {
         tolerateMissingDelete: true
       });
-      await this.writeSnapshot(nextSnapshot);
+      await this.writeStoreFile({
+        snapshot: nextSnapshot,
+        operationReceipts: [...receiptById.values()]
+      });
       return {
         snapshot: nextSnapshot,
         acceptedOperationIds: operations.map((operation) => operation.id)
@@ -85,6 +123,35 @@ export class TodoStore {
 
       return this.createBackupFromSnapshot(await this.readSnapshot(), "daily");
     });
+  }
+
+  async reconcileScheduledRecurrences(
+    now = new Date()
+  ): Promise<ScheduledRecurrenceReconcileResponse> {
+    return this.enqueueWrite(async () => {
+      const snapshot = await this.readSnapshot();
+      const nextSnapshot = reconcileScheduledRecurringSnapshot(snapshot, now);
+      if (nextSnapshot === snapshot) {
+        return { snapshot, changed: false };
+      }
+      await this.createBackupFromSnapshot(snapshot, "pre-write");
+      await this.writeSnapshot(nextSnapshot);
+      return { snapshot: nextSnapshot, changed: true };
+    });
+  }
+
+  async enforceBackupRetention(): Promise<void> {
+    await this.enqueueWrite(async () => this.pruneBackups());
+  }
+
+  getBackupPolicy(): SyncBackupPolicy {
+    return {
+      ...this.backupRetention,
+      total:
+        this.backupRetention.daily +
+        this.backupRetention.preWrite +
+        this.backupRetention.preRestore
+    };
   }
 
   async listBackups(): Promise<SyncBackupSummary[]> {
@@ -147,7 +214,7 @@ export class TodoStore {
           reviews: (list.reviews ?? []).map((review) => ({ ...review }))
         }))
       };
-      await this.writeSnapshot(snapshot);
+      await this.writeStoreFile({ snapshot, operationReceipts: [] });
       return {
         snapshot,
         restoredBackupId: backupId,
@@ -157,15 +224,45 @@ export class TodoStore {
   }
 
   private async writeSnapshot(snapshot: SyncServerSnapshot): Promise<void> {
+    const current = await this.readStoreFile();
+    await this.writeStoreFile({ ...current, snapshot });
+  }
+
+  private async readStoreFile(): Promise<StoreFile> {
+    try {
+      const content = await readFile(this.filePath, "utf8");
+      const parsed = JSON.parse(content) as Partial<StoreFile>;
+      if (!isSnapshot(parsed.snapshot)) {
+        return createEmptyStoreFile();
+      }
+      return {
+        snapshot: parsed.snapshot,
+        operationReceipts: normalizeOperationReceipts(parsed.operationReceipts)
+      };
+    } catch (error) {
+      if (isMissingFileError(error)) return createEmptyStoreFile();
+      throw error;
+    }
+  }
+
+  private async writeStoreFile(storeFile: StoreFile): Promise<void> {
     await mkdir(dirname(this.filePath), { recursive: true });
-    await writeFile(this.filePath, JSON.stringify({ snapshot }, null, 2), "utf8");
+    const temporaryPath = `${this.filePath}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporaryPath, JSON.stringify(storeFile, null, 2), "utf8");
+      await rename(temporaryPath, this.filePath);
+    } finally {
+      await unlink(temporaryPath).catch(() => undefined);
+    }
   }
 
   private async createBackupFromSnapshot(
     snapshot: SyncServerSnapshot,
     reason: SyncBackupReason
   ): Promise<SyncBackupSummary> {
-    const createdAt = new Date().toISOString();
+    const createdAtMs = Math.max(Date.now(), this.lastBackupCreatedAtMs + 1);
+    this.lastBackupCreatedAtMs = createdAtMs;
+    const createdAt = new Date(createdAtMs).toISOString();
     const id = `${createdAt.replace(/\D/g, "")}-${reason}-v${snapshot.version}-${randomUUID()}`;
     const record: SyncBackupRecord = {
       formatVersion: 1,
@@ -192,10 +289,12 @@ export class TodoStore {
   private async pruneBackups(): Promise<void> {
     const backups = await this.listBackups();
     const daily = backups.filter((backup) => backup.reason === "daily");
-    const safety = backups.filter((backup) => backup.reason !== "daily");
+    const preWrite = backups.filter((backup) => backup.reason === "pre-write");
+    const preRestore = backups.filter((backup) => backup.reason === "pre-restore");
     const expired = [
-      ...daily.slice(this.backupRetention),
-      ...safety.slice(this.backupRetention)
+      ...daily.slice(this.backupRetention.daily),
+      ...preWrite.slice(this.backupRetention.preWrite),
+      ...preRestore.slice(this.backupRetention.preRestore)
     ];
     await Promise.all(
       expired.map((backup) => unlink(this.getBackupPath(backup.id)).catch(() => undefined))
@@ -238,6 +337,60 @@ export class TodoStore {
       releaseWrite();
     }
   }
+}
+
+function createEmptyStoreFile(): StoreFile {
+  return { snapshot: createEmptySnapshot(), operationReceipts: [] };
+}
+
+function normalizeOperationReceipts(value: unknown): OperationReceipt[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((receipt): receipt is OperationReceipt => {
+      if (!receipt || typeof receipt !== "object") return false;
+      const candidate = receipt as Partial<OperationReceipt>;
+      return typeof candidate.id === "string" && typeof candidate.fingerprint === "string";
+    });
+}
+
+function isMissingFileError(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === "object" &&
+      "code" in error &&
+      (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+function createOperationFingerprint(operation: SyncOperation): string {
+  return createHash("sha256").update(canonicalJson(operation)).digest("hex");
+}
+
+function normalizeBackupRetention(
+  value: TodoStoreOptions["backupRetention"]
+): SyncBackupRetention {
+  if (typeof value === "number") {
+    const retention = normalizePositiveInteger(value, 1);
+    return { daily: retention, preWrite: retention, preRestore: retention };
+  }
+
+  return {
+    daily: normalizePositiveInteger(value?.daily, DEFAULT_SYNC_BACKUP_RETENTION.daily),
+    preWrite: normalizePositiveInteger(
+      value?.preWrite,
+      DEFAULT_SYNC_BACKUP_RETENTION.preWrite
+    ),
+    preRestore: normalizePositiveInteger(
+      value?.preRestore,
+      DEFAULT_SYNC_BACKUP_RETENTION.preRestore
+    )
+  };
+}
+
+function normalizePositiveInteger(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(1, Math.trunc(value))
+    : fallback;
 }
 
 function isSnapshot(value: unknown): value is SyncServerSnapshot {

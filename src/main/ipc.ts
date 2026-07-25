@@ -8,6 +8,7 @@ import {
   exportMarkdown,
   importMarkdown,
   listTodoLists,
+  moveTodo,
   openTodoList,
   readTodoList,
   removeTodoList,
@@ -17,6 +18,7 @@ import {
   toggleTodo,
   updateTodo
 } from "./todoService";
+import { readLocalMirrorFiles, writeLocalMirrorFile } from "./localMirrorFiles";
 
 export function registerIpcHandlers(): void {
   ipcMain.handle("todo:list", () => withErrors(listTodoLists));
@@ -38,6 +40,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle("todo:reorder", (_event, request) =>
     withErrors(() => reorderTodo(request))
   );
+  ipcMain.handle("todo:move", (_event, request) => withErrors(() => moveTodo(request)));
   ipcMain.handle("todo:save-review", (_event, request) =>
     withErrors(() => saveReview(request))
   );
@@ -50,6 +53,10 @@ export function registerIpcHandlers(): void {
   );
   ipcMain.handle("todo:export-markdown", (_event, listId) =>
     withErrors(() => exportMarkdown(listId))
+  );
+  ipcMain.handle("todo:read-local-mirror", () => withErrors(readLocalMirrorFiles));
+  ipcMain.handle("todo:write-local-mirror", (_event, request) =>
+    withErrors(() => writeLocalMirrorFile(request))
   );
 }
 

@@ -1,14 +1,25 @@
 export const PRIORITIES = ["P0", "P1", "P2"] as const;
-export const APP_VERSION = "0.5.1";
+export const APP_VERSION = "0.7.5";
 export const TODO_REMINDER_OFFSETS = [0, 1, 3] as const;
+export const TODO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 
 export type Priority = (typeof PRIORITIES)[number];
 
 export type TodoRecurrenceUnit = "day" | "week" | "month";
+export type TodoWeekday = (typeof TODO_WEEKDAYS)[number];
 
 export type TodoRecurrence = {
   unit: TodoRecurrenceUnit;
   interval: number;
+  weekdays?: TodoWeekday[];
+  timeZone?: string;
+  skippedDates?: string[];
+};
+
+export type TodoRecurrenceSeries = {
+  id: string;
+  anchorDate: string;
+  occurrenceDate: string;
 };
 
 export type TodoReminderOffsetDays = (typeof TODO_REMINDER_OFFSETS)[number];
@@ -23,6 +34,7 @@ export type TodoDateMetadata = {
   completedAt?: string;
   dueDate?: string;
   recurrence?: TodoRecurrence;
+  recurrenceSeries?: TodoRecurrenceSeries;
   recurrenceKey?: string;
   reminder?: TodoReminder;
 };
@@ -75,6 +87,7 @@ export type AddTodoRequest = {
   dueDate?: string;
   parentId?: string;
   recurrence?: TodoRecurrence;
+  recurrenceSeries?: TodoRecurrenceSeries;
   recurrenceKey?: string;
   reminder?: TodoReminder;
 };
@@ -92,6 +105,7 @@ export type UpdateTodoRequest = {
   text: string;
   dueDate?: string | null;
   recurrence?: TodoRecurrence | null;
+  recurrenceSeries?: TodoRecurrenceSeries | null;
   reminder?: TodoReminder | null;
 };
 
@@ -104,6 +118,13 @@ export type ReorderTodoRequest = {
   listId: string;
   todoId: string;
   targetTodoId: string;
+};
+
+export type MoveTodoRequest = {
+  listId: string;
+  todoId: string;
+  targetPriority: Priority;
+  targetTodoId?: string;
 };
 
 export type SaveTodoReviewRequest = {
@@ -138,6 +159,34 @@ export type SyncServerConfig = {
   accessKey: string;
 };
 
+export type LocalMirrorPayload = {
+  formatVersion: 1;
+  savedAt: string;
+  snapshot: SyncServerSnapshot;
+  pendingOperations: SyncOperation[];
+};
+
+export type LocalMirrorEnvelope = LocalMirrorPayload & {
+  checksum: string;
+};
+
+export type LocalMirrorFileSlots = {
+  latest: string | null;
+  previous: string | null;
+  location: string;
+};
+
+export type WriteLocalMirrorFileRequest = {
+  content: string;
+  previousContent?: string;
+};
+
+export type LocalMirrorWriteResult = {
+  location: string;
+};
+
+export type LocalMirrorSource = "latest" | "previous";
+
 export type SyncStatus = {
   mode: "local" | "remote";
   connected: boolean;
@@ -148,6 +197,10 @@ export type SyncStatus = {
   protocolVersion?: number;
   lastSyncedAt?: string;
   lastError?: string;
+  localMirrorSource?: LocalMirrorSource;
+  localMirrorSavedAt?: string;
+  localMirrorLocation?: string;
+  localMirrorError?: string;
 };
 
 export type TodoChangeEvent = {
@@ -186,6 +239,7 @@ export type AddTodoOperation = {
     dueDate?: string;
     parentId?: string;
     recurrence?: TodoRecurrence;
+    recurrenceSeries?: TodoRecurrenceSeries;
     recurrenceKey?: string;
     reminder?: TodoReminder;
   };
@@ -213,6 +267,7 @@ export type UpdateTodoOperation = {
     text: string;
     dueDate?: string | null;
     recurrence?: TodoRecurrence | null;
+    recurrenceSeries?: TodoRecurrenceSeries | null;
     reminder?: TodoReminder | null;
   };
 };
@@ -236,6 +291,13 @@ export type ReorderTodoOperation = {
     todoId: string;
     targetTodoId: string;
   };
+};
+
+export type MoveTodoOperation = {
+  id: string;
+  type: "moveTodo";
+  createdAt: string;
+  payload: MoveTodoRequest;
 };
 
 export type ImportMarkdownOperation = {
@@ -271,6 +333,7 @@ export type SyncOperation =
   | UpdateTodoOperation
   | DeleteTodoOperation
   | ReorderTodoOperation
+  | MoveTodoOperation
   | SaveReviewOperation
   | ImportMarkdownOperation;
 
@@ -288,6 +351,7 @@ export type TodoApi = {
   updateTodo: (request: UpdateTodoRequest) => Promise<TodoListDocument>;
   deleteTodo: (request: DeleteTodoRequest) => Promise<TodoListDocument>;
   reorderTodo: (request: ReorderTodoRequest) => Promise<TodoListDocument>;
+  moveTodo: (request: MoveTodoRequest) => Promise<TodoListDocument>;
   saveReview: (request: SaveTodoReviewRequest) => Promise<TodoListDocument>;
   removeTodoList: (listId: string) => Promise<TodoListSummary[]>;
   revealFile: (listId: string) => Promise<void>;
@@ -298,8 +362,13 @@ export type TodoApi = {
   subscribeToChanges?: (listener: (event: TodoChangeEvent) => void) => () => void;
   retrySync?: () => Promise<void>;
   listBackups?: () => Promise<SyncBackupSummary[]>;
+  getBackupPolicy?: () => Promise<SyncBackupPolicy | null>;
   downloadBackup?: (backupId: string) => Promise<SyncBackupRecord>;
   restoreBackup?: (backupId: string) => Promise<SyncBackupRestoreResponse>;
+  readLocalMirrorFiles?: () => Promise<LocalMirrorFileSlots>;
+  writeLocalMirrorFile?: (
+    request: WriteLocalMirrorFileRequest
+  ) => Promise<LocalMirrorWriteResult>;
 };
 
 export type ApiErrorPayload = {
@@ -319,11 +388,29 @@ export type SyncServerCapabilities = {
     nestedTodos: boolean;
     backups: boolean;
     recurringTodos: boolean;
+    multiWeekdayRecurrence: boolean;
     dueDateReminders: boolean;
+    crossPriorityMoves: boolean;
   };
 };
 
 export type SyncBackupReason = "pre-write" | "daily" | "pre-restore";
+
+export type SyncBackupRetention = {
+  daily: number;
+  preWrite: number;
+  preRestore: number;
+};
+
+export type SyncBackupPolicy = SyncBackupRetention & {
+  total: number;
+};
+
+export const DEFAULT_SYNC_BACKUP_RETENTION: SyncBackupRetention = {
+  daily: 14,
+  preWrite: 10,
+  preRestore: 3
+};
 
 export type SyncBackupSummary = {
   id: string;

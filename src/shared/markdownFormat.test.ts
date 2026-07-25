@@ -41,6 +41,47 @@ describe("markdownFormat metadata", () => {
     );
   });
 
+  it("round-trips multi-weekday series metadata", () => {
+    const markdown = renderMarkdown([
+      {
+        id: "wednesday",
+        priority: "P1",
+        text: "Submit report",
+        completed: false,
+        dueDate: "2026-07-15",
+        recurrence: {
+          unit: "week",
+          interval: 1,
+          weekdays: [3, 5],
+          timeZone: "Asia/Shanghai"
+        },
+        recurrenceSeries: {
+          id: "series-report",
+          anchorDate: "2026-07-15",
+          occurrenceDate: "2026-07-15"
+        },
+        recurrenceKey: "series-report:2026-07-15"
+      }
+    ]);
+
+    expect(parseMarkdown(markdown)[0]).toEqual(
+      expect.objectContaining({
+        recurrence: {
+          unit: "week",
+          interval: 1,
+          weekdays: [3, 5],
+          timeZone: "Asia/Shanghai"
+        },
+        recurrenceSeries: {
+          id: "series-report",
+          anchorDate: "2026-07-15",
+          occurrenceDate: "2026-07-15"
+        },
+        recurrenceKey: "series-report:2026-07-15"
+      })
+    );
+  });
+
   it("round-trips persisted review records", () => {
     const review = {
       id: "review-1",

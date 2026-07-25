@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { TodoItem } from "../../shared/todoTypes";
 import {
   createTodoReviewSummary,
+  deduplicateTodosById,
+  DEFAULT_TODO_DATE_FILTER_FIELD,
   filterTodoHierarchy,
   matchesDateFilter,
   searchTodoHierarchy
@@ -14,21 +16,138 @@ const todos: TodoItem[] = [
 ];
 
 describe("dateReview", () => {
+  it("defaults the UI filter field to completion date", () => {
+    expect(DEFAULT_TODO_DATE_FILTER_FIELD).toBe("completedAt");
+  });
+
   it("matches creation dates for today, week, month, and custom filters", () => {
-    expect(matchesDateFilter(todos[1]!, "today", "2026-07-13")).toBe(true);
-    expect(matchesDateFilter(todos[1]!, "week", "2026-07-13")).toBe(true);
-    expect(matchesDateFilter(todos[0]!, "month", "2026-07-13")).toBe(true);
+    expect(matchesDateFilter(todos[1]!, "createdAt", "today", "2026-07-13")).toBe(true);
+    expect(matchesDateFilter(todos[1]!, "createdAt", "week", "2026-07-13")).toBe(true);
+    expect(matchesDateFilter(todos[0]!, "createdAt", "month", "2026-07-13")).toBe(true);
     expect(
-      matchesDateFilter(todos[0]!, "custom", "2026-07-13", {
+      matchesDateFilter(todos[0]!, "createdAt", "custom", "2026-07-13", {
         start: "2026-07-01",
         end: "2026-07-13"
       })
     ).toBe(true);
   });
 
+  it("matches completion dates independently from creation dates", () => {
+    const todo: TodoItem = {
+      id: "completed-later",
+      priority: "P1",
+      text: "Completed later",
+      completed: true,
+      createdAt: "2026-07-01T08:00:00+08:00",
+      completedAt: "2026-07-13T21:30:00+08:00"
+    };
+
+    expect(matchesDateFilter(todo, "completedAt", "today", "2026-07-13")).toBe(true);
+    expect(matchesDateFilter(todo, "createdAt", "today", "2026-07-13")).toBe(false);
+    expect(matchesDateFilter(todo, "createdAt", "month", "2026-07-13")).toBe(true);
+  });
+
+  it("keeps all mode unrestricted and respects completed visibility", () => {
+    const completionTodos: TodoItem[] = [
+      { id: "parent", priority: "P0", text: "Parent", completed: false },
+      {
+        id: "child",
+        parentId: "parent",
+        priority: "P0",
+        text: "Completed child",
+        completed: true,
+        completedAt: "2026-07-13T09:00:00+08:00"
+      },
+      { id: "legacy", priority: "P1", text: "Legacy completion", completed: true },
+      {
+        id: "invalid-open",
+        priority: "P2",
+        text: "Open with stale metadata",
+        completed: false,
+        completedAt: "2026-07-13T10:00:00+08:00"
+      }
+    ];
+
+    expect(
+      filterTodoHierarchy(completionTodos, "completedAt", "all", false).map(
+        (todo) => todo.id
+      )
+    ).toEqual(["parent", "invalid-open"]);
+    expect(
+      filterTodoHierarchy(completionTodos, "completedAt", "all", true).map(
+        (todo) => todo.id
+      )
+    ).toEqual(["parent", "child", "legacy", "invalid-open"]);
+    expect(
+      filterTodoHierarchy(
+        completionTodos,
+        "completedAt",
+        "custom",
+        false,
+        new Set(),
+        { start: "2026-07-13", end: "2026-07-13" }
+      )
+    ).toEqual([]);
+    expect(
+      filterTodoHierarchy(
+        completionTodos,
+        "completedAt",
+        "custom",
+        true,
+        new Set(),
+        { start: "2026-07-13", end: "2026-07-13" }
+      ).map((todo) => todo.id)
+    ).toEqual(["parent", "child"]);
+  });
+
+  it("keeps the first record when a remote snapshot repeats a todo id", () => {
+    const completedRecord: TodoItem = {
+      id: "duplicate",
+      priority: "P0",
+      text: "Production duplicate",
+      completed: true,
+      completedAt: "2026-07-21T09:18:12.421+08:00"
+    };
+    const openReplay: TodoItem = {
+      ...completedRecord,
+      completed: false
+    };
+    delete openReplay.completedAt;
+    const duplicateTodos = [completedRecord, openReplay];
+
+    expect(deduplicateTodosById(duplicateTodos)).toEqual([completedRecord]);
+    expect(
+      filterTodoHierarchy(duplicateTodos, "completedAt", "all", false)
+    ).toEqual([]);
+    expect(
+      filterTodoHierarchy(duplicateTodos, "completedAt", "all", true)
+    ).toEqual([completedRecord]);
+    expect(searchTodoHierarchy(duplicateTodos, "production").todos).toEqual([
+      completedRecord
+    ]);
+    expect(
+      createTodoReviewSummary(duplicateTodos, {
+        start: "2026-07-21",
+        end: "2026-07-21"
+      }).completed
+    ).toEqual([completedRecord]);
+  });
+
+  it("rejects impossible completion dates", () => {
+    const todo: TodoItem = {
+      id: "invalid-date",
+      priority: "P1",
+      text: "Invalid completion date",
+      completed: true,
+      completedAt: "2026-02-31"
+    };
+
+    expect(matchesDateFilter(todo, "completedAt", "today", "2026-02-28")).toBe(false);
+  });
+
   it("keeps a parent visible when its child matches", () => {
     expect(
-      filterTodoHierarchy(todos, "custom", true, new Set(), {
+      filterTodoHierarchy(todos, "createdAt", "custom", true, new Set(), {
         start: "2026-07-13",
         end: "2026-07-13"
       }).map((todo) => todo.id)
@@ -55,13 +174,14 @@ describe("dateReview", () => {
       }
     ];
 
-    expect(filterTodoHierarchy(nestedTodos, "all", false).map((todo) => todo.id)).toEqual([
+    expect(filterTodoHierarchy(nestedTodos, "createdAt", "all", false).map((todo) => todo.id)).toEqual([
       "parent-a",
       "parent-b"
     ]);
     expect(
       filterTodoHierarchy(
         nestedTodos,
+        "createdAt",
         "all",
         false,
         new Set(),
@@ -116,7 +236,7 @@ describe("dateReview", () => {
 
   it("normalizes a reversed custom date range", () => {
     expect(
-      matchesDateFilter(todos[0]!, "custom", "2026-07-13", {
+      matchesDateFilter(todos[0]!, "createdAt", "custom", "2026-07-13", {
         start: "2026-07-13",
         end: "2026-07-01"
       })

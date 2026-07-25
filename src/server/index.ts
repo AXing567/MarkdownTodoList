@@ -2,14 +2,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { createReadStream, existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { extname, join, normalize, resolve } from "node:path";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { SyncModelError, exportListToMarkdown } from "../shared/syncModel";
 import {
   APP_VERSION,
+  DEFAULT_SYNC_BACKUP_RETENTION,
+  type SyncBackupRetention,
   type SyncOperationRequest,
   type SyncServerCapabilities
 } from "../shared/todoTypes";
 import { TodoStore } from "./store";
+import { startWebSocketHeartbeat } from "./webSocketHeartbeat";
 
 type ServerConfig = {
   host: string;
@@ -17,25 +20,30 @@ type ServerConfig = {
   accessKey: string;
   dataPath: string;
   staticDir: string;
-  backupRetention: number;
+  backupRetention: SyncBackupRetention;
 };
 
 const config = readConfig();
 const capabilities: SyncServerCapabilities = {
-  protocolVersion: 4,
+  protocolVersion: 6,
   serverVersion: APP_VERSION,
   features: {
     nestedTodos: true,
     backups: true,
     recurringTodos: true,
-    dueDateReminders: true
+    multiWeekdayRecurrence: true,
+    dueDateReminders: true,
+    crossPriorityMoves: true
   }
 };
 const store = new TodoStore(config.dataPath, { backupRetention: config.backupRetention });
+const recurrenceReconcileIntervalMs = 15 * 60 * 1000;
 const server = createServer((request, response) => {
   void handleRequest(request, response);
 });
 const webSocketServer = new WebSocketServer({ noServer: true });
+const stopWebSocketHeartbeat = startWebSocketHeartbeat(webSocketServer);
+server.on("close", stopWebSocketHeartbeat);
 
 server.on("upgrade", (request, socket, head) => {
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
@@ -56,22 +64,46 @@ server.on("upgrade", (request, socket, head) => {
 });
 
 webSocketServer.on("connection", (webSocket) => {
-  void store.readSnapshot().then((snapshot) => {
-    webSocket.send(JSON.stringify({ type: "snapshot", version: snapshot.version }));
+  webSocket.on("error", (error) => {
+    console.warn("WebSocket connection error", error);
   });
+  void store
+    .readSnapshot()
+    .then((snapshot) => {
+      if (webSocket.readyState === WebSocket.OPEN) {
+        webSocket.send(JSON.stringify({ type: "snapshot", version: snapshot.version }));
+      }
+    })
+    .catch(() => webSocket.close(1011, "Snapshot unavailable"));
 });
 
-void startServer();
+void startServer().catch((error: unknown) => {
+  console.error("Failed to start the sync server", error);
+  process.exitCode = 1;
+});
 
 async function startServer(): Promise<void> {
   await mkdir(resolve(config.dataPath, ".."), { recursive: true });
+  await store.enforceBackupRetention();
   await store.ensureDailyBackup();
+  await store.reconcileScheduledRecurrences();
   const backupTimer = setInterval(() => {
     void store.ensureDailyBackup().catch((error: unknown) => {
       console.error("Failed to create the daily sync backup", error);
     });
   }, 60 * 60 * 1000);
   backupTimer.unref();
+  const recurrenceTimer = setInterval(() => {
+    void store
+      .reconcileScheduledRecurrences()
+      .then((result) => {
+        if (result.changed) broadcastChange(result.snapshot.version);
+      })
+      .catch((error: unknown) => {
+        console.error("Failed to reconcile scheduled recurring todos", error);
+      });
+  }, recurrenceReconcileIntervalMs);
+  recurrenceTimer.unref();
   server.listen(config.port, config.host, () => {
     console.log(`Markdown TodoList sync server listening on http://${config.host}:${config.port}`);
   });
@@ -109,7 +141,13 @@ async function handleRequest(
     serveStatic(response, url.pathname);
   } catch (error) {
     if (error instanceof SyncModelError) {
-      sendJson(response, error.code === "BACKUP_NOT_FOUND" ? 404 : 400, {
+      const statusCode =
+        error.code === "BACKUP_NOT_FOUND"
+          ? 404
+          : error.code === "IDEMPOTENCY_CONFLICT"
+            ? 409
+            : 400;
+      sendJson(response, statusCode, {
         message: error.message,
         code: error.code
       });
@@ -153,6 +191,11 @@ async function handleApiRequest(
     return;
   }
 
+  if (request.method === "GET" && url.pathname === "/api/backup-policy") {
+    sendJson(response, 200, store.getBackupPolicy());
+    return;
+  }
+
   if (url.pathname.startsWith("/api/backups/")) {
     const parts = url.pathname.split("/");
     const backupId = parts[3] ? decodeURIComponent(parts[3]) : "";
@@ -191,7 +234,7 @@ async function handleApiRequest(
 function broadcastChange(version: number): void {
   const message = JSON.stringify({ type: "change", version });
   for (const client of webSocketServer.clients) {
-    if (client.readyState === client.OPEN) {
+    if (client.readyState === WebSocket.OPEN) {
       client.send(message);
     }
   }
@@ -301,13 +344,31 @@ function readConfig(): ServerConfig {
   }
 
   const port = Number.parseInt(process.env.TODO_PORT ?? "43158", 10);
-  const backupRetention = Number.parseInt(process.env.TODO_BACKUP_RETENTION ?? "30", 10);
   return {
     host: process.env.TODO_HOST ?? "0.0.0.0",
     port: Number.isFinite(port) ? port : 43158,
     accessKey,
     dataPath: process.env.TODO_DATA_PATH ?? resolve("data", "sync-server.json"),
     staticDir: process.env.TODO_STATIC_DIR ?? resolve("out", "renderer"),
-    backupRetention: Number.isFinite(backupRetention) ? Math.max(1, backupRetention) : 30
+    backupRetention: {
+      daily: readPositiveInteger(
+        process.env.TODO_DAILY_BACKUP_RETENTION,
+        DEFAULT_SYNC_BACKUP_RETENTION.daily
+      ),
+      preWrite: readPositiveInteger(
+        process.env.TODO_WRITE_BACKUP_RETENTION,
+        DEFAULT_SYNC_BACKUP_RETENTION.preWrite
+      ),
+      preRestore: readPositiveInteger(
+        process.env.TODO_RESTORE_BACKUP_RETENTION,
+        DEFAULT_SYNC_BACKUP_RETENTION.preRestore
+      )
+    }
   };
+}
+
+function readPositiveInteger(value: string | undefined, fallback: number): number {
+  if (!value) return fallback;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? Math.max(1, parsed) : fallback;
 }

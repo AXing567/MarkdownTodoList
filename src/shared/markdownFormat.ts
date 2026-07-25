@@ -5,7 +5,7 @@ import {
   type TodoItem,
   type TodoReviewRecord
 } from "./todoTypes";
-import { normalizeTodoRecurrence } from "./recurrence";
+import { normalizeTodoRecurrence, normalizeTodoRecurrenceSeries } from "./recurrence";
 import { normalizeTodoReminder } from "./reminder";
 
 export type ParsedLine = {
@@ -297,6 +297,7 @@ export function hasTodoDateMetadata(metadata: TodoDateMetadata): boolean {
       metadata.completedAt ||
       metadata.dueDate ||
       metadata.recurrence ||
+      metadata.recurrenceSeries ||
       metadata.recurrenceKey ||
       metadata.reminder
   );
@@ -340,6 +341,8 @@ function normalizeTodoDateMetadata(metadata: Record<string, unknown>): TodoDateM
   if (completedAt) normalized.completedAt = completedAt;
   const recurrence = normalizeTodoRecurrence(metadata.recurrence);
   if (recurrence) normalized.recurrence = recurrence;
+  const recurrenceSeries = normalizeTodoRecurrenceSeries(metadata.recurrenceSeries);
+  if (recurrenceSeries) normalized.recurrenceSeries = recurrenceSeries;
   const recurrenceKey = normalizeNonEmptyString(metadata.recurrenceKey);
   if (recurrenceKey) normalized.recurrenceKey = recurrenceKey;
   const reminder = normalizeTodoReminder(metadata.reminder);

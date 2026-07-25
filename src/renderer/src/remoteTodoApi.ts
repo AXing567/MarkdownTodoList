@@ -7,6 +7,13 @@ import {
   exportListToMarkdown
 } from "../../shared/syncModel";
 import { createLocalCompletionTimestamp } from "../../shared/recurrence";
+import { canonicalJson } from "../../shared/canonicalJson";
+import {
+  isValidSyncSnapshot,
+  LocalMirrorCoordinator,
+  type LocalMirrorStatus,
+  type LocalMirrorStorage
+} from "./localMirror";
 import {
   APP_VERSION,
   type AddTodoRequest,
@@ -15,9 +22,11 @@ import {
   type DeleteTodoRequest,
   type ExportMarkdownResponse,
   type ImportMarkdownRequest,
+  type MoveTodoRequest,
   type ReorderTodoRequest,
   type SaveTodoReviewRequest,
   type SyncBackupRecord,
+  type SyncBackupPolicy,
   type SyncBackupRestoreResponse,
   type SyncBackupSummary,
   type SyncOperation,
@@ -50,7 +59,23 @@ type RemoteMessage =
   | { type: "snapshot"; version: number }
   | { type: "change"; version: number };
 
+type RemoteConnectionPhase =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "offline"
+  | "error"
+  | "disposed";
+
+type OperationWaiter = {
+  resolve: () => void;
+};
+
 const storageKey = "markdown-todolist.remote-state.v1";
+const remoteRequestTimeoutMs = 15_000;
+const reconnectBaseDelayMs = 1_000;
+const reconnectMaxDelayMs = 30_000;
+const localMirrorRefreshIntervalMs = 24 * 60 * 60 * 1000;
 
 class RemoteRequestError extends Error {
   constructor(
@@ -66,15 +91,49 @@ class RemoteRequestError extends Error {
 export class RemoteTodoApi implements TodoApi {
   private state: StoredRemoteState;
   private connected = false;
-  private flushing = false;
+  private flushPromise: Promise<void> | null = null;
   private socket: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
+  private connectionGeneration = 0;
+  private connectionPhase: RemoteConnectionPhase = "offline";
+  private recoveryPromise: Promise<void> | null = null;
+  private recoveryGeneration = -1;
+  private activeRequestControllers = new Set<AbortController>();
+  private operationWaiters = new Map<string, OperationWaiter>();
+  private readonly localMirror: LocalMirrorCoordinator | null;
+  private readonly localMirrorInitialization: Promise<void> | null;
+  private localMirrorStatus: LocalMirrorStatus = {};
+  private localMirrorRefreshTimer: number | null = null;
+  private lifecycleListenersAttached = false;
   private listeners = new Set<(event: TodoChangeEvent) => void>();
   private nestedTodosSupported = false;
+  private readonly handleOnline = (): void => this.restartConnectionImmediately();
+  private readonly handleOffline = (): void => {
+    if (this.connectionPhase === "disposed") return;
+    this.connectionGeneration += 1;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.invalidateSocket();
+    this.connected = false;
+    this.connectionPhase = "offline";
+    this.emitChange();
+  };
+  private readonly handleVisibilityChange = (): void => {
+    if (document.visibilityState === "visible") {
+      this.restartConnectionImmediately();
+    }
+  };
 
   constructor(
     config: SyncServerConfig,
-    options: { remoteModeEnabled?: boolean; autoStart?: boolean } = {}
+    options: {
+      remoteModeEnabled?: boolean;
+      autoStart?: boolean;
+      mirrorStorage?: LocalMirrorStorage | null;
+    } = {}
   ) {
     const storedState = readStoredState();
     this.state = {
@@ -87,13 +146,23 @@ export class RemoteTodoApi implements TodoApi {
       ...(storedState?.lastError ? { lastError: storedState.lastError } : {}),
       ...(storedState?.capabilities ? { capabilities: storedState.capabilities } : {})
     };
+    this.localMirror = options.mirrorStorage
+      ? new LocalMirrorCoordinator(options.mirrorStorage, (status) => {
+          this.localMirrorStatus = status;
+          if (!this.isDisposed()) this.emitChange();
+        })
+      : null;
     this.nestedTodosSupported = Boolean(this.state.capabilities?.features.nestedTodos);
-    this.persist();
+    writeStoredState(this.state);
+    if (this.localMirror) {
+      this.localMirrorInitialization = this.restoreLocalMirror(storedState);
+      void this.localMirrorInitialization.finally(() => this.scheduleLocalMirrorRefresh());
+    } else this.localMirrorInitialization = null;
     if (options.autoStart ?? true) {
+      this.connectionPhase = "connecting";
+      this.attachLifecycleListeners();
       this.connect();
-      this.refreshCapabilitiesInBackground();
-      void this.refreshSnapshot();
-      void this.flushPendingOperations();
+      void this.runRecovery().catch(() => undefined);
     }
   }
 
@@ -103,11 +172,7 @@ export class RemoteTodoApi implements TodoApi {
       connected: this.connected,
       pendingOperations: this.state.pendingOperations.length,
       clientVersion: APP_VERSION,
-      message: this.connected
-        ? this.state.pendingOperations.length > 0
-          ? "有待同步更改"
-          : "已连接同步服务器"
-        : "离线模式，正在等待重连",
+      message: this.getConnectionMessage(),
       ...(this.state.capabilities
         ? {
             serverVersion: this.state.capabilities.serverVersion,
@@ -115,7 +180,19 @@ export class RemoteTodoApi implements TodoApi {
           }
         : {}),
       ...(this.state.lastSyncedAt ? { lastSyncedAt: this.state.lastSyncedAt } : {}),
-      ...(this.state.lastError ? { lastError: this.state.lastError } : {})
+      ...(this.state.lastError ? { lastError: this.state.lastError } : {}),
+      ...(this.localMirrorStatus.source
+        ? { localMirrorSource: this.localMirrorStatus.source }
+        : {}),
+      ...(this.localMirrorStatus.savedAt
+        ? { localMirrorSavedAt: this.localMirrorStatus.savedAt }
+        : {}),
+      ...(this.localMirrorStatus.location
+        ? { localMirrorLocation: this.localMirrorStatus.location }
+        : {}),
+      ...(this.localMirrorStatus.error
+        ? { localMirrorError: this.localMirrorStatus.error }
+        : {})
     };
   }
 
@@ -165,6 +242,9 @@ export class RemoteTodoApi implements TodoApi {
     if (request.recurrence || request.recurrenceKey) {
       await this.ensureRecurringTodoSupport();
     }
+    if (request.recurrence?.weekdays?.length || request.recurrenceSeries !== undefined) {
+      await this.ensureMultiWeekdayRecurrenceSupport();
+    }
     if (request.reminder) {
       await this.ensureDueDateReminderSupport();
     }
@@ -186,6 +266,9 @@ export class RemoteTodoApi implements TodoApi {
     if (request.recurrence) {
       payload.recurrence = request.recurrence;
     }
+    if (request.recurrenceSeries) {
+      payload.recurrenceSeries = request.recurrenceSeries;
+    }
     if (request.recurrenceKey) {
       payload.recurrenceKey = request.recurrenceKey;
     }
@@ -199,7 +282,14 @@ export class RemoteTodoApi implements TodoApi {
       createdAt,
       payload
     };
-    await this.applyOperation(operation);
+    const requiresRemoteVerification = Boolean(
+      request.parentId ||
+        request.recurrence ||
+        request.recurrenceSeries ||
+        request.recurrenceKey ||
+        request.reminder
+    );
+    await this.applyOperation(operation, requiresRemoteVerification);
     const document = await this.readTodoList(request.listId);
     const createdTodo = document.todos.find((todo) => todo.id === operation.payload.todoId);
     if (
@@ -210,6 +300,12 @@ export class RemoteTodoApi implements TodoApi {
     }
     if (request.recurrence && !hasMatchingRecurrence(createdTodo, request.recurrence)) {
       throw createRecurringTodoCompatibilityError();
+    }
+    if (
+      request.recurrenceSeries &&
+      !hasMatchingRecurrenceSeries(createdTodo, request.recurrenceSeries)
+    ) {
+      throw createMultiWeekdayRecurrenceCompatibilityError();
     }
     if (request.reminder && !hasMatchingReminder(createdTodo, request.reminder)) {
       throw createDueDateReminderCompatibilityError();
@@ -222,7 +318,10 @@ export class RemoteTodoApi implements TodoApi {
       (todo) => todo.id === request.todoId
     );
     const shouldCreateNextOccurrence = Boolean(
-      request.completed && sourceTodo?.recurrence && !sourceTodo.completed
+      request.completed &&
+        sourceTodo?.recurrence &&
+        !sourceTodo.recurrence.weekdays?.length &&
+        !sourceTodo.completed
     );
     if (shouldCreateNextOccurrence) {
       await this.ensureRecurringTodoSupport();
@@ -257,6 +356,9 @@ export class RemoteTodoApi implements TodoApi {
     if (request.recurrence !== undefined) {
       await this.ensureRecurringTodoSupport();
     }
+    if (request.recurrence?.weekdays?.length || request.recurrenceSeries !== undefined) {
+      await this.ensureMultiWeekdayRecurrenceSupport();
+    }
     if (request.reminder !== undefined) {
       await this.ensureDueDateReminderSupport();
     }
@@ -276,6 +378,14 @@ export class RemoteTodoApi implements TodoApi {
         : !hasMatchingRecurrence(updatedTodo, request.recurrence))
     ) {
       throw createRecurringTodoCompatibilityError();
+    }
+    if (
+      request.recurrenceSeries !== undefined &&
+      (request.recurrenceSeries === null
+        ? updatedTodo?.recurrenceSeries !== undefined
+        : !hasMatchingRecurrenceSeries(updatedTodo, request.recurrenceSeries))
+    ) {
+      throw createMultiWeekdayRecurrenceCompatibilityError();
     }
     if (
       request.reminder !== undefined &&
@@ -308,6 +418,22 @@ export class RemoteTodoApi implements TodoApi {
     };
     await this.applyOperation(operation);
     return this.readTodoList(request.listId);
+  }
+
+  async moveTodo(request: MoveTodoRequest): Promise<TodoListDocument> {
+    await this.ensureCrossPriorityMoveSupport();
+    const operation: SyncOperation = {
+      id: createClientId("op"),
+      type: "moveTodo",
+      createdAt: new Date().toISOString(),
+      payload: request
+    };
+    await this.applyOperation(operation);
+    const document = await this.readTodoList(request.listId);
+    if (!todoFamilyHasPriority(document, request.todoId, request.targetPriority)) {
+      throw createCrossPriorityMoveCompatibilityError();
+    }
+    return document;
   }
 
   async saveReview(request: SaveTodoReviewRequest): Promise<TodoListDocument> {
@@ -368,14 +494,32 @@ export class RemoteTodoApi implements TodoApi {
   }
 
   async retrySync(): Promise<void> {
-    await this.refreshCapabilities();
-    await this.refreshSnapshot(true);
-    await this.flushPendingOperations(true);
+    try {
+      await this.refreshCapabilities();
+      await this.refreshSnapshot(true);
+      await this.flushPendingOperations(true);
+    } catch (error) {
+      this.handleRequestFailure(error);
+      throw error;
+    }
   }
 
   async listBackups(): Promise<SyncBackupSummary[]> {
     await this.ensureBackupSupport();
     return this.request<SyncBackupSummary[]>("/api/backups", { method: "GET" });
+  }
+
+  async getBackupPolicy(): Promise<SyncBackupPolicy | null> {
+    await this.ensureBackupSupport();
+    try {
+      const value = await this.request<unknown>("/api/backup-policy", { method: "GET" });
+      return normalizeBackupPolicy(value);
+    } catch (error) {
+      if (error instanceof RemoteRequestError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async downloadBackup(backupId: string): Promise<SyncBackupRecord> {
@@ -407,21 +551,47 @@ export class RemoteTodoApi implements TodoApi {
   }
 
   dispose(): void {
+    this.connectionGeneration += 1;
+    this.connectionPhase = "disposed";
+    this.connected = false;
+    for (const controller of this.activeRequestControllers) controller.abort();
+    this.activeRequestControllers.clear();
+    this.resolveOperationWaiters();
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.socket?.close();
+    if (this.localMirrorRefreshTimer !== null) {
+      window.clearTimeout(this.localMirrorRefreshTimer);
+      this.localMirrorRefreshTimer = null;
+    }
+    this.detachLifecycleListeners();
+    const socket = this.socket;
     this.socket = null;
+    socket?.close();
     this.listeners.clear();
   }
 
-  private async applyOperation(operation: SyncOperation): Promise<void> {
+  private async applyOperation(
+    operation: SyncOperation,
+    waitForFlush = true
+  ): Promise<void> {
     this.state.snapshot = applySyncOperation(this.state.snapshot, operation);
     this.state.pendingOperations = [...this.state.pendingOperations, operation];
     this.persist();
     this.emitChange();
-    await this.flushPendingOperations();
+    const hadActiveFlush = this.flushPromise !== null;
+    const shouldWaitForReceipt = waitForFlush && !hadActiveFlush;
+    const receipt = shouldWaitForReceipt
+      ? new Promise<void>((resolve) => {
+          this.operationWaiters.set(operation.id, { resolve });
+        })
+      : null;
+    const flush = this.flushPendingOperations();
+    if (receipt) {
+      void flush.then(() => this.resolveOperationWaiter(operation.id));
+      await receipt;
+    }
   }
 
   private async refreshSnapshot(throwOnError = false): Promise<void> {
@@ -429,76 +599,109 @@ export class RemoteTodoApi implements TodoApi {
       return;
     }
 
+    const generation = this.connectionGeneration;
     try {
       const snapshot = await this.request<SyncServerSnapshot>("/api/snapshot", {
         method: "GET"
       });
-      this.connected = true;
-      this.state.snapshot = snapshot;
-      this.markSyncSuccess();
-      this.persist();
-      this.emitChange();
-    } catch (error) {
-      this.connected = false;
-      this.markSyncError(error);
-      this.emitChange();
-      if (throwOnError) throw error;
-    }
-  }
-
-  private async flushPendingOperations(throwOnError = false): Promise<void> {
-    if (this.flushing || this.state.pendingOperations.length === 0) {
-      return;
-    }
-
-    this.flushing = true;
-    let shouldFlushAgain = false;
-    try {
-      const body: SyncOperationRequest = {
-        operations: this.state.pendingOperations
-      };
-      const result = await this.request<SyncOperationResponse>("/api/operations", {
-        method: "POST",
-        body: JSON.stringify(body)
-      });
-      this.connected = true;
-      const acceptedIds = new Set(result.acceptedOperationIds);
-      this.state.pendingOperations = this.state.pendingOperations.filter(
-        (operation) => !acceptedIds.has(operation.id)
-      );
-      this.state.snapshot = applySyncOperations(result.snapshot, this.state.pendingOperations, {
+      if (generation !== this.connectionGeneration || this.connectionPhase === "disposed") {
+        return;
+      }
+      this.markConnectionHealthy();
+      this.state.snapshot = applySyncOperations(snapshot, this.state.pendingOperations, {
         tolerateMissingDelete: true
       });
       this.markSyncSuccess();
-      shouldFlushAgain = this.state.pendingOperations.length > 0;
       this.persist();
       this.emitChange();
     } catch (error) {
-      this.connected = false;
-      this.markSyncError(error);
-      this.emitChange();
-      if (throwOnError) throw error;
-    } finally {
-      this.flushing = false;
-      if (shouldFlushAgain) {
-        void this.flushPendingOperations();
+      if (generation !== this.connectionGeneration || this.connectionPhase === "disposed") {
+        return;
       }
+      this.handleRequestFailure(error);
+      if (throwOnError) throw error;
     }
   }
 
+  private flushPendingOperations(throwOnError = false): Promise<void> {
+    if (this.state.pendingOperations.length === 0) return Promise.resolve();
+    if (!this.flushPromise) {
+      const flush = this.drainPendingOperations();
+      this.flushPromise = flush;
+      void flush.then(
+        () => {
+          if (this.flushPromise === flush) this.flushPromise = null;
+        },
+        () => {
+          if (this.flushPromise === flush) this.flushPromise = null;
+        }
+      );
+    }
+    return throwOnError ? this.flushPromise : this.flushPromise.catch(() => undefined);
+  }
+
+  private async drainPendingOperations(): Promise<void> {
+    try {
+      while (
+        this.state.pendingOperations.length > 0 &&
+        !this.isDisposed()
+      ) {
+        const body: SyncOperationRequest = {
+          operations: this.state.pendingOperations
+        };
+        const response = await this.request<unknown>("/api/operations", {
+          method: "POST",
+          body: JSON.stringify(body)
+        });
+        const result = parseSyncOperationResponse(response, body.operations);
+        if (this.isDisposed()) return;
+        this.markConnectionHealthy();
+        const acceptedIds = new Set(result.acceptedOperationIds);
+        for (const operationId of acceptedIds) this.resolveOperationWaiter(operationId);
+        this.state.pendingOperations = this.state.pendingOperations.filter(
+          (operation) => !acceptedIds.has(operation.id)
+        );
+        this.state.snapshot = applySyncOperations(result.snapshot, this.state.pendingOperations, {
+          tolerateMissingDelete: true
+        });
+        this.markSyncSuccess();
+        this.persist();
+        this.emitChange();
+      }
+    } catch (error) {
+      if (this.connectionPhase !== "disposed") this.handleRequestFailure(error);
+      throw error;
+    }
+  }
+
+  private resolveOperationWaiter(operationId: string): void {
+    const waiter = this.operationWaiters.get(operationId);
+    if (!waiter) return;
+    this.operationWaiters.delete(operationId);
+    waiter.resolve();
+  }
+
+  private resolveOperationWaiters(): void {
+    const waiters = [...this.operationWaiters.values()];
+    this.operationWaiters.clear();
+    for (const waiter of waiters) waiter.resolve();
+  }
+
   private connect(): void {
-    if (!this.state.config || this.socket) {
+    if (!this.state.config || this.socket || this.connectionPhase === "disposed") {
       return;
     }
 
+    this.connectionPhase = this.reconnectAttempt > 0 ? "reconnecting" : "connecting";
+    this.emitChange();
     const socket = new WebSocket(createWebSocketUrl(this.state.config));
     this.socket = socket;
 
     socket.addEventListener("open", () => {
-      this.connected = true;
+      if (this.socket !== socket) return;
+      this.markConnectionHealthy();
       this.emitChange();
-      this.refreshCapabilitiesInBackground();
-      void this.refreshSnapshot().then(() => this.flushPendingOperations());
+      void this.runRecovery().catch(() => undefined);
     });
 
     socket.addEventListener("message", (event) => {
@@ -508,15 +711,16 @@ export class RemoteTodoApi implements TodoApi {
       }
 
       if (message.version > this.state.snapshot.version) {
-        void this.refreshSnapshot().then(() => this.flushPendingOperations());
+        void this.runRecovery().catch(() => undefined);
       }
     });
 
     socket.addEventListener("close", () => {
-      if (this.socket === socket) {
-        this.socket = null;
-      }
+      if (this.socket !== socket) return;
+      this.socket = null;
+      this.connectionGeneration += 1;
       this.connected = false;
+      this.connectionPhase = isBrowserOffline() ? "offline" : "reconnecting";
       this.emitChange();
       this.scheduleReconnect();
     });
@@ -526,31 +730,51 @@ export class RemoteTodoApi implements TodoApi {
     });
   }
 
-  private scheduleReconnect(): void {
-    if (this.reconnectTimer !== null) {
+  private scheduleReconnect(immediate = false): void {
+    if (
+      this.reconnectTimer !== null ||
+      this.connectionPhase === "disposed" ||
+      isBrowserOffline()
+    ) {
       return;
     }
 
+    this.connectionPhase = "reconnecting";
+    const delay = immediate ? 0 : calculateReconnectDelay(this.reconnectAttempt);
+    this.reconnectAttempt += 1;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-      void this.flushPendingOperations();
-    }, 2500);
+      void this.runRecovery().catch(() => undefined);
+    }, delay);
   }
 
   private async request<T>(path: string, init: RequestInit): Promise<T> {
     if (!this.state.config) {
       throw new Error("Missing remote config");
     }
+    if (this.connectionPhase === "disposed") {
+      throw new DOMException("Remote API disposed", "AbortError");
+    }
 
-    const response = await fetch(createApiUrl(this.state.config, path), {
-      ...init,
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${this.state.config.accessKey}`,
-        ...init.headers
-      }
-    });
+    const abortController = new AbortController();
+    this.activeRequestControllers.add(abortController);
+    const timeout = window.setTimeout(() => abortController.abort(), remoteRequestTimeoutMs);
+    let response: Response;
+    try {
+      response = await fetch(createApiUrl(this.state.config, path), {
+        ...init,
+        signal: abortController.signal,
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${this.state.config.accessKey}`,
+          ...init.headers
+        }
+      });
+    } finally {
+      window.clearTimeout(timeout);
+      this.activeRequestControllers.delete(abortController);
+    }
     if (!response.ok) {
       const payload = (await response.json().catch(() => null)) as
         | { message?: string; code?: string }
@@ -602,23 +826,19 @@ export class RemoteTodoApi implements TodoApi {
   }
 
   private async refreshCapabilities(): Promise<SyncServerCapabilities> {
+    const generation = this.connectionGeneration;
     const value = await this.request<unknown>("/api/capabilities", { method: "GET" });
     const capabilities = normalizeCapabilities(value);
+    if (generation !== this.connectionGeneration || this.connectionPhase === "disposed") {
+      return capabilities;
+    }
     this.state.capabilities = capabilities;
     this.nestedTodosSupported = capabilities.features.nestedTodos;
-    this.connected = true;
+    this.markConnectionHealthy();
     delete this.state.lastError;
     this.persist();
     this.emitChange();
     return capabilities;
-  }
-
-  private refreshCapabilitiesInBackground(): void {
-    void this.refreshCapabilities().catch((error: unknown) => {
-      this.connected = false;
-      this.markSyncError(error);
-      this.emitChange();
-    });
   }
 
   private async ensureBackupSupport(): Promise<void> {
@@ -690,14 +910,201 @@ export class RemoteTodoApi implements TodoApi {
     throw createDueDateReminderCompatibilityError();
   }
 
+  private async ensureMultiWeekdayRecurrenceSupport(): Promise<void> {
+    const knownCapabilities = this.state.capabilities;
+    if (
+      knownCapabilities &&
+      knownCapabilities.protocolVersion >= 6 &&
+      knownCapabilities.features.multiWeekdayRecurrence
+    ) {
+      return;
+    }
+    if (knownCapabilities) {
+      throw createMultiWeekdayRecurrenceCompatibilityError();
+    }
+
+    try {
+      const capabilities = await this.refreshCapabilities();
+      if (
+        capabilities.protocolVersion >= 6 &&
+        capabilities.features.multiWeekdayRecurrence
+      ) {
+        return;
+      }
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        error.status !== 404 &&
+        error.code !== "INVALID_REMOTE_RESPONSE"
+      ) {
+        throw error;
+      }
+      if (!(error instanceof RemoteRequestError)) {
+        return;
+      }
+    }
+
+    throw createMultiWeekdayRecurrenceCompatibilityError();
+  }
+
+  private async ensureCrossPriorityMoveSupport(): Promise<void> {
+    if (
+      this.state.capabilities &&
+      supportsCrossPriorityMoves(this.state.capabilities)
+    ) {
+      return;
+    }
+
+    try {
+      const capabilities = await this.refreshCapabilities();
+      if (supportsCrossPriorityMoves(capabilities)) {
+        return;
+      }
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        error.status !== 404 &&
+        error.code !== "INVALID_REMOTE_RESPONSE"
+      ) {
+        throw error;
+      }
+    }
+
+    throw createCrossPriorityMoveCompatibilityError();
+  }
+
   private markSyncSuccess(): void {
     this.state.lastSyncedAt = new Date().toISOString();
     delete this.state.lastError;
   }
 
+  private isDisposed(): boolean {
+    return this.connectionPhase === "disposed";
+  }
+
   private markSyncError(error: unknown): void {
+    if (this.connectionPhase === "disposed") return;
     this.state.lastError = readRemoteErrorMessage(error);
     this.persist();
+  }
+
+  private markConnectionHealthy(): void {
+    this.connected = true;
+    this.connectionPhase = "connected";
+    this.reconnectAttempt = 0;
+  }
+
+  private handleRequestFailure(error: unknown): void {
+    if (this.connectionPhase === "disposed") return;
+    this.markSyncError(error);
+    if (error instanceof RemoteRequestError) {
+      if (error.status === 401 || error.status === 403) {
+        this.connected = false;
+        this.connectionPhase = "error";
+      } else if (error.status === 408 || error.status === 429 || error.status >= 500) {
+        this.connected = false;
+        this.connectionPhase = "reconnecting";
+        this.invalidateSocket();
+        this.scheduleReconnect();
+      } else {
+        this.connected = true;
+        this.connectionPhase = "connected";
+      }
+      this.emitChange();
+      return;
+    }
+    this.connected = false;
+    this.connectionPhase = isBrowserOffline() ? "offline" : "reconnecting";
+    this.emitChange();
+    this.invalidateSocket();
+    this.scheduleReconnect();
+  }
+
+  private runRecovery(): Promise<void> {
+    const generation = this.connectionGeneration;
+    if (this.recoveryPromise && this.recoveryGeneration === generation) {
+      return this.recoveryPromise;
+    }
+    const recovery = (async (): Promise<void> => {
+      await this.refreshCapabilities();
+      if (generation !== this.connectionGeneration) return;
+      await this.refreshSnapshot(true);
+      if (generation !== this.connectionGeneration) return;
+      await this.flushPendingOperations(true);
+    })().catch((error: unknown) => {
+      if (generation === this.connectionGeneration) this.handleRequestFailure(error);
+      throw error;
+    });
+    this.recoveryPromise = recovery;
+    this.recoveryGeneration = generation;
+    void recovery.then(
+      () => {
+        if (this.recoveryPromise === recovery) this.recoveryPromise = null;
+      },
+      () => {
+        if (this.recoveryPromise === recovery) this.recoveryPromise = null;
+      }
+    );
+    return recovery;
+  }
+
+  private restartConnectionImmediately(): void {
+    if (this.connectionPhase === "disposed") return;
+    this.connectionGeneration += 1;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.invalidateSocket();
+    this.reconnectAttempt = 0;
+    this.scheduleReconnect(true);
+  }
+
+  private invalidateSocket(): void {
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close();
+  }
+
+  private attachLifecycleListeners(): void {
+    if (this.lifecycleListenersAttached) return;
+    window.addEventListener?.("online", this.handleOnline);
+    window.addEventListener?.("offline", this.handleOffline);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.handleVisibilityChange);
+    }
+    this.lifecycleListenersAttached = true;
+  }
+
+  private detachLifecycleListeners(): void {
+    if (!this.lifecycleListenersAttached) return;
+    window.removeEventListener?.("online", this.handleOnline);
+    window.removeEventListener?.("offline", this.handleOffline);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+    }
+    this.lifecycleListenersAttached = false;
+  }
+
+  private getConnectionMessage(): string {
+    if (this.connectionPhase === "connected") {
+      return this.state.pendingOperations.length > 0
+        ? `${this.state.pendingOperations.length} 项更改等待同步`
+        : "已连接同步服务器";
+    }
+    if (this.connectionPhase === "connecting") return "正在连接同步服务器";
+    if (this.connectionPhase === "reconnecting") {
+      return this.state.pendingOperations.length > 0
+        ? `正在重连，${this.state.pendingOperations.length} 项更改已安全保存在本机`
+        : "连接中断，正在自动重连";
+    }
+    if (this.connectionPhase === "offline") {
+      return this.state.pendingOperations.length > 0
+        ? `离线，${this.state.pendingOperations.length} 项更改等待同步`
+        : "当前离线，将在网络恢复后自动连接";
+    }
+    if (this.connectionPhase === "error") return "同步认证或配置错误";
+    return "同步连接已关闭";
   }
 
   private requireDocument(listId: string): TodoListDocument {
@@ -718,7 +1125,89 @@ export class RemoteTodoApi implements TodoApi {
 
   private persist(): void {
     writeStoredState(this.state);
+    if (!this.localMirror) return;
+    if (!this.localMirrorInitialization) {
+      this.localMirror.scheduleWrite(this.state.snapshot, this.state.pendingOperations);
+      return;
+    }
+    void this.localMirrorInitialization.then(() => {
+      if (!this.isDisposed()) {
+        this.localMirror?.scheduleWrite(this.state.snapshot, this.state.pendingOperations);
+      }
+    });
   }
+
+  async waitForLocalMirrorIdle(): Promise<void> {
+    await this.localMirrorInitialization;
+    await this.localMirror?.waitForIdle();
+  }
+
+  private async restoreLocalMirror(
+    storedState: StoredRemoteState | null
+  ): Promise<void> {
+    if (!this.localMirror) return;
+    const selection = await this.localMirror.initialize();
+    if (this.isDisposed()) return;
+    if (
+      selection &&
+      shouldRestoreLocalMirror(storedState, this.state, selection.envelope)
+    ) {
+      this.state.snapshot = selection.envelope.snapshot;
+      this.state.pendingOperations = selection.envelope.pendingOperations;
+      writeStoredState(this.state);
+      this.emitChange();
+    }
+    this.localMirror.scheduleWrite(
+      this.state.snapshot,
+      this.state.pendingOperations,
+      selection?.source === "previous"
+    );
+  }
+
+  private scheduleLocalMirrorRefresh(): void {
+    if (!this.localMirror || this.isDisposed() || this.localMirrorRefreshTimer !== null) return;
+    this.localMirrorRefreshTimer = window.setTimeout(() => {
+      this.localMirrorRefreshTimer = null;
+      if (this.isDisposed()) return;
+      this.localMirror?.scheduleWrite(this.state.snapshot, this.state.pendingOperations, true);
+      this.scheduleLocalMirrorRefresh();
+    }, localMirrorRefreshIntervalMs);
+  }
+}
+
+function shouldRestoreLocalMirror(
+  storedState: StoredRemoteState | null,
+  currentState: StoredRemoteState,
+  mirror: { snapshot: SyncServerSnapshot; pendingOperations: SyncOperation[] }
+): boolean {
+  if (!storedState) return true;
+  if (mirror.snapshot.version !== currentState.snapshot.version) {
+    return mirror.snapshot.version > currentState.snapshot.version;
+  }
+  if (canonicalJson(mirror.snapshot) !== canonicalJson(currentState.snapshot)) return false;
+  if (mirror.pendingOperations.length <= currentState.pendingOperations.length) return false;
+  const mirrorOperations = new Map(
+    mirror.pendingOperations.map((operation) => [operation.id, canonicalJson(operation)])
+  );
+  return currentState.pendingOperations.every(
+    (operation) => mirrorOperations.get(operation.id) === canonicalJson(operation)
+  );
+}
+
+export function calculateReconnectDelay(
+  attempt: number,
+  randomValue = Math.random()
+): number {
+  const exponentialDelay = Math.min(
+    reconnectMaxDelayMs,
+    reconnectBaseDelayMs * 2 ** Math.max(0, Math.trunc(attempt))
+  );
+  const jitter = 0.8 + Math.min(1, Math.max(0, randomValue)) * 0.4;
+  return Math.min(reconnectMaxDelayMs, Math.round(exponentialDelay * jitter));
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
 }
 
 function createNestedTodoCompatibilityError(): Error {
@@ -739,6 +1228,15 @@ function createRecurringTodoCompatibilityError(): Error {
   );
 }
 
+function createMultiWeekdayRecurrenceCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧，不支持多星期重复，请先升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
 function createDueDateReminderCompatibilityError(): Error {
   return new Error(
     JSON.stringify({
@@ -748,14 +1246,60 @@ function createDueDateReminderCompatibilityError(): Error {
   );
 }
 
+function createCrossPriorityMoveCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧，不支持跨优先级移动，请先升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
+function todoFamilyHasPriority(
+  document: TodoListDocument,
+  todoId: string,
+  priority: MoveTodoRequest["targetPriority"]
+): boolean {
+  const familyIds = new Set([todoId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const todo of document.todos) {
+      if (todo.parentId && familyIds.has(todo.parentId) && !familyIds.has(todo.id)) {
+        familyIds.add(todo.id);
+        changed = true;
+      }
+    }
+  }
+  return (
+    document.todos.some((todo) => todo.id === todoId) &&
+    document.todos
+      .filter((todo) => familyIds.has(todo.id))
+      .every((todo) => todo.priority === priority)
+  );
+}
+
 function hasMatchingRecurrence(
   todo: TodoListDocument["todos"][number] | undefined,
   recurrence: NonNullable<AddTodoRequest["recurrence"]>
 ): boolean {
   return (
     todo?.recurrence?.unit === recurrence.unit &&
-    todo.recurrence.interval === recurrence.interval
+    todo.recurrence.interval === recurrence.interval &&
+    arraysEqual(todo.recurrence.weekdays, recurrence.weekdays) &&
+    todo.recurrence.timeZone === recurrence.timeZone &&
+    stringArraysEqual(todo.recurrence.skippedDates, recurrence.skippedDates)
   );
+}
+
+function arraysEqual(left: number[] | undefined, right: number[] | undefined): boolean {
+  if (!left || !right) return left === right;
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function stringArraysEqual(left: string[] | undefined, right: string[] | undefined): boolean {
+  if (!left || !right) return left === right;
+  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 function hasMatchingReminder(
@@ -765,6 +1309,17 @@ function hasMatchingReminder(
   return (
     todo?.reminder?.offsetDays === reminder.offsetDays &&
     todo.reminder.time === reminder.time
+  );
+}
+
+function hasMatchingRecurrenceSeries(
+  todo: TodoListDocument["todos"][number] | undefined,
+  series: NonNullable<AddTodoRequest["recurrenceSeries"]>
+): boolean {
+  return (
+    todo?.recurrenceSeries?.id === series.id &&
+    todo.recurrenceSeries.anchorDate === series.anchorDate &&
+    todo.recurrenceSeries.occurrenceDate === series.occurrenceDate
   );
 }
 
@@ -784,6 +1339,76 @@ function supportsNestedTodos(value: unknown): value is SyncServerCapabilities {
   );
 }
 
+function supportsCrossPriorityMoves(capabilities: SyncServerCapabilities): boolean {
+  return capabilities.protocolVersion >= 5 && capabilities.features.crossPriorityMoves;
+}
+
+function normalizeBackupPolicy(value: unknown): SyncBackupPolicy | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Partial<SyncBackupPolicy>;
+  if (
+    !isPositiveInteger(candidate.daily) ||
+    !isPositiveInteger(candidate.preWrite) ||
+    !isPositiveInteger(candidate.preRestore)
+  ) {
+    return null;
+  }
+  return {
+    daily: candidate.daily,
+    preWrite: candidate.preWrite,
+    preRestore: candidate.preRestore,
+    total: candidate.daily + candidate.preWrite + candidate.preRestore
+  };
+}
+
+function parseSyncOperationResponse(
+  value: unknown,
+  operations: SyncOperation[]
+): SyncOperationResponse {
+  if (!value || typeof value !== "object") throw createInvalidRemoteResponseError();
+  const candidate = value as {
+    snapshot?: unknown;
+    acceptedOperationIds?: unknown;
+  };
+  const snapshot = candidate.snapshot as Partial<SyncServerSnapshot> | undefined;
+  if (
+    !snapshot ||
+    typeof snapshot.version !== "number" ||
+    !Array.isArray(snapshot.lists) ||
+    !Array.isArray(candidate.acceptedOperationIds)
+  ) {
+    throw createInvalidRemoteResponseError();
+  }
+
+  const acceptedOperationIds = candidate.acceptedOperationIds;
+  const expectedIds = new Set(operations.map((operation) => operation.id));
+  const acceptedIds = new Set<string>();
+  for (const operationId of acceptedOperationIds) {
+    if (
+      typeof operationId !== "string" ||
+      !expectedIds.has(operationId) ||
+      acceptedIds.has(operationId)
+    ) {
+      throw createInvalidRemoteResponseError();
+    }
+    acceptedIds.add(operationId);
+  }
+  if (acceptedIds.size !== expectedIds.size) throw createInvalidRemoteResponseError();
+
+  return {
+    snapshot: snapshot as SyncServerSnapshot,
+    acceptedOperationIds: [...acceptedIds]
+  };
+}
+
+function createInvalidRemoteResponseError(): RemoteRequestError {
+  return new RemoteRequestError(200, "INVALID_REMOTE_RESPONSE", "同步服务器返回格式错误");
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
 function normalizeCapabilities(value: unknown): SyncServerCapabilities {
   const candidate = value as {
     protocolVersion?: unknown;
@@ -792,7 +1417,9 @@ function normalizeCapabilities(value: unknown): SyncServerCapabilities {
       nestedTodos?: unknown;
       backups?: unknown;
       recurringTodos?: unknown;
+      multiWeekdayRecurrence?: unknown;
       dueDateReminders?: unknown;
+      crossPriorityMoves?: unknown;
     };
   };
   return {
@@ -804,7 +1431,9 @@ function normalizeCapabilities(value: unknown): SyncServerCapabilities {
       nestedTodos: candidate?.features?.nestedTodos === true,
       backups: candidate?.features?.backups === true,
       recurringTodos: candidate?.features?.recurringTodos === true,
-      dueDateReminders: candidate?.features?.dueDateReminders === true
+      multiWeekdayRecurrence: candidate?.features?.multiWeekdayRecurrence === true,
+      dueDateReminders: candidate?.features?.dueDateReminders === true,
+      crossPriorityMoves: candidate?.features?.crossPriorityMoves === true
     }
   };
 }
@@ -881,7 +1510,7 @@ function readStoredState(): StoredRemoteState | null {
         typeof parsed.remoteModeEnabled === "boolean"
           ? parsed.remoteModeEnabled
           : Boolean(parsed.config),
-      snapshot: parsed.snapshot ?? createEmptySnapshot(),
+      snapshot: isValidSyncSnapshot(parsed.snapshot) ? parsed.snapshot : createEmptySnapshot(),
       pendingOperations: Array.isArray(parsed.pendingOperations)
         ? parsed.pendingOperations
         : [],

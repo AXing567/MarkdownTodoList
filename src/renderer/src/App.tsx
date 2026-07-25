@@ -1,4 +1,5 @@
 import {
+  ArrowUpToLine,
   Bell,
   CalendarDays,
   Check,
@@ -13,6 +14,7 @@ import {
   FolderOpen,
   HardDrive,
   History,
+  Keyboard,
   Loader2,
   ListPlus,
   LogOut,
@@ -29,14 +31,25 @@ import {
   X
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, MouseEvent, ReactElement, ReactNode } from "react";
+import type {
+  ChangeEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactElement,
+  ReactNode
+} from "react";
 import {
   APP_VERSION,
   PRIORITIES,
+  TODO_WEEKDAYS,
   type ExportMarkdownResponse,
   type ImportMarkdownRequest,
+  type MoveTodoRequest,
   type Priority,
   type SyncServerConfig,
+  type SyncBackupPolicy,
+  type SyncBackupReason,
   type SyncBackupSummary,
   type SyncStatus,
   type TodoApi,
@@ -46,9 +59,10 @@ import {
   type TodoReminder,
   type TodoReminderOffsetDays,
   type TodoRecurrenceUnit,
+  type TodoWeekday,
   type UpdateTodoRequest
 } from "../../shared/todoTypes";
-import { exportListToMarkdown } from "../../shared/syncModel";
+import { createClientId, exportListToMarkdown } from "../../shared/syncModel";
 import { DEFAULT_TODO_REMINDER, normalizeTodoReminder } from "../../shared/reminder";
 import {
   createTodoApi,
@@ -74,12 +88,42 @@ import { defaultAiReviewPrompt, generateAiReview } from "./aiReview";
 import {
   createLocalReview,
   createTodoReviewSummary,
+  deduplicateTodosById,
+  DEFAULT_TODO_DATE_FILTER_FIELD,
   filterTodoHierarchy,
   formatTodoDate,
   getTodayDateKey,
   searchTodoHierarchy,
-  type TodoDateFilter
+  type TodoDateFilter,
+  type TodoDateFilterField
 } from "./dateReview";
+import { isPointerTargetOutsideElement } from "./todoEdit";
+import { createBackupGroups } from "./backupView";
+import {
+  canDragTodosInView,
+  findTodoMoveToTopTarget,
+  hasLongPressMoved
+} from "./todoMove";
+import {
+  createDefaultShortcutSettings,
+  createShortcutBinding,
+  formatShortcut,
+  matchesShortcut,
+  readShortcutSettings,
+  shortcutActions,
+  updateShortcutBinding,
+  validateShortcutBinding,
+  writeShortcutSettings,
+  type ShortcutAction,
+  type ShortcutSettings
+} from "./shortcuts";
+import {
+  getOutsideSubtaskAction,
+  getSubtaskDraftAfterSuccess,
+  resolveSubtaskSubmitMode,
+  shouldPreventUnmatchedModifiedEnter,
+  type SubtaskSubmitMode
+} from "./subtaskCreate";
 
 type StatusState = {
   kind: "idle" | "loading" | "error";
@@ -94,12 +138,14 @@ type EditingTodoState = {
   dueDate: string;
   recurrenceUnit: TodoRecurrenceUnit | "none";
   recurrenceInterval: number;
+  recurrenceWeekdays: TodoWeekday[];
+  recurrenceWeekdaysConfigured: boolean;
   reminderEnabled: boolean;
   reminderOffsetDays: TodoReminderOffsetDays;
   reminderTime: string;
 };
 
-type SettingsTab = "sync" | "backup" | "ai";
+type SettingsTab = "sync" | "backup" | "ai" | "shortcuts";
 
 type SubtaskDraftState = {
   parentId: string;
@@ -116,6 +162,22 @@ type TodoContextMenuState = {
 type DraggingTodoState = {
   priority: Priority;
   todoId: string;
+};
+
+type TodoLongPressStart = {
+  pointerId: number;
+  x: number;
+  y: number;
+};
+
+type SuppressedTodoClick = {
+  todoId: string;
+  expiresAt: number;
+};
+
+type TodoDropTargetState = {
+  priority: Priority;
+  targetTodoId?: string;
 };
 
 type UndoEntry = {
@@ -145,9 +207,11 @@ function hasExportMarkdown(api: TodoApi | null): api is TodoApiWithExportMarkdow
 
 const completionEffectDurationMs = 1400;
 const maxUndoEntries = 20;
+const todoLongPressDurationMs = 520;
+const todoLongPressClickSuppressionMs = 1000;
 const todoContextMenuSize = {
-  width: 150,
-  height: 44
+  width: 164,
+  height: 96
 };
 
 const emptyDrafts: DraftByPriority = {
@@ -164,6 +228,15 @@ const priorityMeta: Record<Priority, { label: string; description: string }> = {
   P2: { label: "P2", description: "稍后安排" }
 };
 
+const shortcutMeta: Record<ShortcutAction, { label: string; description: string }> = {
+  search: { label: "搜索待办", description: "打开当前列表搜索" },
+  submitAdd: { label: "提交主待办", description: "在优先级输入框中创建待办" },
+  submitSubtaskAndContinue: {
+    label: "提交子待办并继续",
+    description: "创建子待办后清空并保持输入焦点"
+  }
+};
+
 export function App(): ReactElement {
   const initialRemoteConfig = getInitialRemoteConfig();
   const initialSavedRemoteConfig = getSavedRemoteConfig();
@@ -177,17 +250,27 @@ export function App(): ReactElement {
   const [activeList, setActiveList] = useState<TodoListDocument | null>(null);
   const [newListName, setNewListName] = useState("");
   const [drafts, setDrafts] = useState<DraftByPriority>(emptyDrafts);
+  const [savingTodoPriority, setSavingTodoPriority] = useState<Priority | null>(null);
   const [editingTodo, setEditingTodo] = useState<EditingTodoState | null>(null);
   const [subtaskDraft, setSubtaskDraft] = useState<SubtaskDraftState | null>(null);
+  const [savingSubtaskParentId, setSavingSubtaskParentId] = useState<string | null>(null);
   const [todoContextMenu, setTodoContextMenu] = useState<TodoContextMenuState | null>(null);
   const [draggingTodo, setDraggingTodo] = useState<DraggingTodoState | null>(null);
-  const [dragOverTodoId, setDragOverTodoId] = useState<string | null>(null);
+  const [todoDropTarget, setTodoDropTarget] = useState<TodoDropTargetState | null>(null);
   const [isCreateSheetOpen, setIsCreateSheetOpen] = useState(false);
   const [isSettingsSheetOpen, setIsSettingsSheetOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("sync");
+  const [shortcutSettings, setShortcutSettings] = useState<ShortcutSettings>(() =>
+    readShortcutSettings(window.localStorage)
+  );
+  const [capturingShortcut, setCapturingShortcut] = useState<ShortcutAction | null>(null);
+  const [shortcutError, setShortcutError] = useState("");
   const [showCompleted, setShowCompleted] = useState(false);
   const [expandedCompletedSubtaskKeys, setExpandedCompletedSubtaskKeys] = useState<Set<string>>(
     () => new Set()
+  );
+  const [dateFilterField, setDateFilterField] = useState<TodoDateFilterField>(
+    DEFAULT_TODO_DATE_FILTER_FIELD
   );
   const [dateFilter, setDateFilter] = useState<TodoDateFilter>("all");
   const [customFilterStart, setCustomFilterStart] = useState(() => getTodayDateKey());
@@ -207,6 +290,10 @@ export function App(): ReactElement {
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [isAiReviewLoading, setIsAiReviewLoading] = useState(false);
   const [backups, setBackups] = useState<SyncBackupSummary[]>([]);
+  const [backupPolicy, setBackupPolicy] = useState<SyncBackupPolicy | null>(null);
+  const [expandedBackupReasons, setExpandedBackupReasons] = useState<
+    Set<SyncBackupReason>
+  >(() => new Set());
   const [isBackupsLoading, setIsBackupsLoading] = useState(false);
   const [status, setStatus] = useState<StatusState>({
     kind: "loading",
@@ -223,12 +310,21 @@ export function App(): ReactElement {
   );
   const copyTimerRef = useRef<number | null>(null);
   const editingTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const todoEditFieldsRef = useRef<HTMLDivElement | null>(null);
+  const savingTodoEditIdsRef = useRef<Set<string>>(new Set());
+  const savingTodoPrioritiesRef = useRef<Set<Priority>>(new Set());
+  const subtaskFormRef = useRef<HTMLFormElement | null>(null);
+  const subtaskInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const savingSubtaskParentIdsRef = useRef<Set<string>>(new Set());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchResultElementsRef = useRef<Map<string, HTMLLIElement>>(new Map());
   const completionEffectTimersRef = useRef<Map<string, number>>(new Map());
   const activeDocumentRef = useRef<TodoListDocument | null>(null);
   const activeListIdRef = useRef<string | null>(null);
   const activeMutationListIdRef = useRef<string | null>(null);
+  const todoLongPressTimerRef = useRef<number | null>(null);
+  const todoLongPressStartRef = useRef<TodoLongPressStart | null>(null);
+  const suppressedTodoClickRef = useRef<SuppressedTodoClick | null>(null);
   const [completionEffectKeys, setCompletionEffectKeys] = useState<Set<string>>(() => new Set());
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const normalizedSearchQuery = searchQuery.trim();
@@ -238,6 +334,7 @@ export function App(): ReactElement {
     return () => {
       clearCopyTimer();
       clearCompletionEffectTimers();
+      clearTodoLongPress();
     };
   }, []);
 
@@ -377,6 +474,63 @@ export function App(): ReactElement {
   }, [editingTodo?.text]);
 
   useEffect(() => {
+    if (!editingTodo || !activeList || !todoApi) {
+      return;
+    }
+
+    const todo = activeList.todos.find((item) => item.id === editingTodo.todoId);
+    if (!todo) {
+      return;
+    }
+    const todoToSave = todo;
+    const editToSave = editingTodo;
+
+    function saveOnOutsidePointerDown(event: PointerEvent): void {
+      if (!isPointerTargetOutsideElement(todoEditFieldsRef.current, event.target)) {
+        return;
+      }
+
+      void saveTodoEdit(todoToSave, editToSave);
+    }
+
+    document.addEventListener("pointerdown", saveOnOutsidePointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", saveOnOutsidePointerDown, true);
+    };
+  }, [activeList, editingTodo, todoApi]);
+
+  useEffect(() => {
+    if (!subtaskDraft || !activeList || !todoApi) return;
+    const parent = activeList.todos.find((todo) => todo.id === subtaskDraft.parentId);
+    if (!parent) {
+      setSubtaskDraft(null);
+      return;
+    }
+    const parentToSave = parent;
+    const draftToSave = subtaskDraft;
+
+    function saveSubtaskOnOutsidePointerDown(event: PointerEvent): void {
+      if (!isPointerTargetOutsideElement(subtaskFormRef.current, event.target)) return;
+      if (getOutsideSubtaskAction(draftToSave.text) === "dismiss") {
+        setSubtaskDraft((current) => (current === draftToSave ? null : current));
+        return;
+      }
+      void addSubtask(parentToSave, "close", draftToSave);
+    }
+
+    document.addEventListener("pointerdown", saveSubtaskOnOutsidePointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", saveSubtaskOnOutsidePointerDown, true);
+    };
+  }, [activeList, subtaskDraft, todoApi]);
+
+  useEffect(() => {
+    if (isSettingsSheetOpen) return;
+    setCapturingShortcut(null);
+    setShortcutError("");
+  }, [isSettingsSheetOpen]);
+
+  useEffect(() => {
     if (!isSearchOpen) return;
     window.requestAnimationFrame(() => {
       searchInputRef.current?.focus();
@@ -389,10 +543,8 @@ export function App(): ReactElement {
 
   useEffect(() => {
     function handleSearchShortcut(event: KeyboardEvent): void {
-      const isFindShortcut =
-        event.key.toLowerCase() === "f" &&
-        !event.altKey &&
-        (event.ctrlKey || event.metaKey);
+      if (event.defaultPrevented) return;
+      const isFindShortcut = matchesShortcut(event, shortcutSettings.bindings.search);
       if (isFindShortcut && activeList && !isCreateSheetOpen && !isSettingsSheetOpen) {
         event.preventDefault();
         openTodoSearch();
@@ -406,7 +558,7 @@ export function App(): ReactElement {
 
     window.addEventListener("keydown", handleSearchShortcut);
     return () => window.removeEventListener("keydown", handleSearchShortcut);
-  }, [activeList, isCreateSheetOpen, isSearchOpen, isSettingsSheetOpen]);
+  }, [activeList, isCreateSheetOpen, isSearchOpen, isSettingsSheetOpen, shortcutSettings]);
 
   useEffect(() => {
     function handleUndoShortcut(event: KeyboardEvent): void {
@@ -474,6 +626,7 @@ export function App(): ReactElement {
         priority,
         filterTodoHierarchy(
           (activeList?.todos ?? []).filter((todo) => todo.priority === priority),
+          dateFilterField,
           dateFilter,
           showCompleted,
           completionEffectIds,
@@ -490,6 +643,7 @@ export function App(): ReactElement {
     customFilterEnd,
     customFilterStart,
     dateFilter,
+    dateFilterField,
     expandedCompletedSubtaskKeys,
     isSearchActive,
     showCompleted,
@@ -504,6 +658,27 @@ export function App(): ReactElement {
 
   const completedCount = activeList?.todos.filter((todo) => todo.completed).length ?? 0;
   const openCount = activeList ? activeList.todos.length - completedCount : 0;
+  const canDragTodos = Boolean(activeList && canDragTodosInView(isSearchActive, dateFilter));
+  const contextMenuTodo =
+    todoContextMenu && activeList?.id === todoContextMenu.listId
+      ? activeList.todos.find((todo) => todo.id === todoContextMenu.todo.id) ?? null
+      : null;
+  const contextMenuMoveToTopTarget =
+    activeList && contextMenuTodo
+      ? findTodoMoveToTopTarget(activeList.todos, contextMenuTodo)
+      : null;
+  const draggingTodoItem = activeList?.todos.find((todo) => todo.id === draggingTodo?.todoId);
+  const draggingTodoFamilyIds = useMemo(
+    () =>
+      activeList && draggingTodoItem && !draggingTodoItem.parentId
+        ? collectTodoFamilyIds(activeList.todos, draggingTodoItem.id)
+        : new Set<string>(),
+    [activeList, draggingTodoItem]
+  );
+  const backupGroups = useMemo(
+    () => createBackupGroups(backups, backupPolicy, expandedBackupReasons),
+    [backupPolicy, backups, expandedBackupReasons]
+  );
   const isRemoteMode = Boolean(remoteConfig);
   const canUseLocalMode = hasLocalTodoApi();
   const savedRemoteConfig = remoteConfig ?? getSavedRemoteConfig();
@@ -513,9 +688,16 @@ export function App(): ReactElement {
   const canUndo = Boolean(todoApi?.importMarkdown && undoStack.length > 0);
 
   function setActiveDocument(document: TodoListDocument | null): void {
-    activeListIdRef.current = document?.id ?? null;
-    activeDocumentRef.current = document;
-    setActiveList(document);
+    let normalizedDocument = document;
+    if (document) {
+      const uniqueTodos = deduplicateTodosById(document.todos);
+      if (uniqueTodos !== document.todos) {
+        normalizedDocument = { ...document, todos: uniqueTodos };
+      }
+    }
+    activeListIdRef.current = normalizedDocument?.id ?? null;
+    activeDocumentRef.current = normalizedDocument;
+    setActiveList(normalizedDocument);
   }
 
   async function loadLists(
@@ -769,25 +951,45 @@ export function App(): ReactElement {
       return;
     }
 
-    const text = drafts[priority].trim();
+    const draft = drafts[priority];
+    const text = draft.trim();
     if (!text) {
       setStatus({ kind: "error", message: "待办内容不能为空" });
       return;
     }
+    if (savingTodoPrioritiesRef.current.size > 0) return;
 
+    const api = todoApi;
     const undoDocument = cloneDocument(activeList);
-    await runAction(async () => {
-      const document = await persistTodoChange(undoDocument, "已撤销新增待办", () =>
-        todoApi.addTodo({
-          listId: activeList.id,
-          priority,
-          text
-        })
-      );
-      setActiveDocument(document);
-      setDrafts((current) => ({ ...current, [priority]: "" }));
-      await refreshListSummaries();
-    }, "已添加待办");
+    savingTodoPrioritiesRef.current.add(priority);
+    setSavingTodoPriority(priority);
+    setDrafts((current) =>
+      current[priority] === draft ? { ...current, [priority]: "" } : current
+    );
+    try {
+      await runAction(async () => {
+        let document: TodoListDocument;
+        try {
+          document = await persistTodoChange(undoDocument, "已撤销新增待办", () =>
+            api.addTodo({
+              listId: undoDocument.id,
+              priority,
+              text
+            })
+          );
+        } catch (error) {
+          setDrafts((current) =>
+            current[priority] ? current : { ...current, [priority]: draft }
+          );
+          throw error;
+        }
+        if (activeListIdRef.current === document.id) setActiveDocument(document);
+        await refreshListSummaries();
+      }, "已添加待办");
+    } finally {
+      savingTodoPrioritiesRef.current.delete(priority);
+      setSavingTodoPriority((current) => (current === priority ? null : current));
+    }
   }
 
   async function toggleTodo(todo: TodoItem): Promise<void> {
@@ -821,46 +1023,81 @@ export function App(): ReactElement {
       }
       setActiveDocument(document);
       await refreshListSummaries();
-    }, todo.completed ? "已恢复待办" : todo.recurrence ? "已完成待办，已生成下一次" : "已完成待办");
+    }, todo.completed
+      ? "已恢复待办"
+      : todo.recurrence?.weekdays?.length
+        ? "已完成本次待办"
+        : todo.recurrence
+          ? "已完成待办，已生成下一次"
+          : "已完成待办");
   }
 
-  async function addSubtask(parent: TodoItem): Promise<void> {
-    if (!activeList || !todoApi || subtaskDraft?.parentId !== parent.id) return;
-    const text = subtaskDraft.text.trim();
+  async function addSubtask(
+    parent: TodoItem,
+    mode: SubtaskSubmitMode = "close",
+    draft: SubtaskDraftState | null = subtaskDraft
+  ): Promise<void> {
+    if (!activeList || !todoApi || draft?.parentId !== parent.id) return;
+    const text = draft.text.trim();
     if (!text) {
       setStatus({ kind: "error", message: "子待办内容不能为空" });
       return;
     }
+    if (savingSubtaskParentIdsRef.current.has(parent.id)) return;
+
+    const api = todoApi;
     const undoDocument = cloneDocument(activeList);
-    await runAction(async () => {
-      const document = await persistTodoChange(undoDocument, "已撤销新增子待办", () =>
-        todoApi.addTodo({
-          listId: activeList.id,
-          priority: parent.priority,
-          parentId: parent.id,
-          text
-        })
-      );
-      setActiveDocument(document);
-      setSubtaskDraft(null);
-      await refreshListSummaries();
-    }, "已添加子待办");
+    savingSubtaskParentIdsRef.current.add(parent.id);
+    setSavingSubtaskParentId(parent.id);
+    try {
+      await runAction(async () => {
+        const document = await persistTodoChange(undoDocument, "已撤销新增子待办", () =>
+          api.addTodo({
+            listId: undoDocument.id,
+            priority: parent.priority,
+            parentId: parent.id,
+            text
+          })
+        );
+        if (activeListIdRef.current === document.id) {
+          setActiveDocument(document);
+          setSubtaskDraft((current) => getSubtaskDraftAfterSuccess(current, draft, mode));
+          if (mode === "continue") {
+            window.requestAnimationFrame(() => {
+              if (!subtaskInputRef.current) return;
+              subtaskInputRef.current.style.height = "auto";
+              subtaskInputRef.current.focus();
+            });
+          }
+        }
+        await refreshListSummaries();
+        return mode === "continue" ? "已添加子待办，可继续输入" : undefined;
+      }, "已添加子待办");
+    } finally {
+      savingSubtaskParentIdsRef.current.delete(parent.id);
+      setSavingSubtaskParentId((current) => (current === parent.id ? null : current));
+    }
   }
 
   async function saveTodoEdit(
     todo: TodoItem,
-    text: string,
-    dueDate: string,
-    recurrenceUnit: TodoRecurrenceUnit | "none",
-    recurrenceInterval: number,
-    reminderEnabled: boolean,
-    reminderOffsetDays: TodoReminderOffsetDays,
-    reminderTime: string
+    edit: EditingTodoState
   ): Promise<void> {
     if (!activeList || !todoApi) {
       return;
     }
 
+    const {
+      text,
+      dueDate,
+      recurrenceUnit,
+      recurrenceInterval,
+      recurrenceWeekdays,
+      recurrenceWeekdaysConfigured,
+      reminderEnabled,
+      reminderOffsetDays,
+      reminderTime
+    } = edit;
     const nextText = text.trim();
     if (
       recurrenceUnit !== "none" &&
@@ -869,9 +1106,49 @@ export function App(): ReactElement {
       setStatus({ kind: "error", message: "重复间隔需要在 1 到 365 之间" });
       return;
     }
-    const recurrence =
-      recurrenceUnit === "none" ? null : { unit: recurrenceUnit, interval: recurrenceInterval };
+    if (
+      recurrenceUnit === "week" &&
+      recurrenceWeekdaysConfigured &&
+      recurrenceWeekdays.length === 0
+    ) {
+      setStatus({ kind: "error", message: "按周重复至少需要选择一个星期。" });
+      return;
+    }
+    if (recurrenceUnit === "week" && recurrenceWeekdaysConfigured && !dueDate) {
+      setStatus({ kind: "error", message: "多星期重复需要先设置截止日期。" });
+      return;
+    }
+    const recurrence: TodoItem["recurrence"] | null =
+      recurrenceUnit === "none"
+        ? null
+        : recurrenceUnit === "week" && recurrenceWeekdaysConfigured
+          ? {
+              unit: recurrenceUnit,
+              interval: recurrenceInterval,
+              weekdays: [...recurrenceWeekdays].sort((left, right) => left - right),
+              timeZone: getCurrentTimeZone(),
+              ...(todo.recurrence?.skippedDates
+                ? { skippedDates: [...todo.recurrence.skippedDates] }
+                : {})
+            }
+          : { unit: recurrenceUnit, interval: recurrenceInterval };
+    const nextDueDate =
+      recurrence?.unit === "week" && recurrence.weekdays?.length && dueDate
+        ? getSelectedDateOnOrAfter(dueDate, recurrence.weekdays)
+        : dueDate;
+    const recurrenceSeries =
+      recurrence?.unit === "week" && recurrence.weekdays?.length && nextDueDate
+        ? {
+            id: todo.recurrenceSeries?.id ?? createClientId("series"),
+            anchorDate: todo.recurrenceSeries?.anchorDate ?? nextDueDate,
+            occurrenceDate: nextDueDate
+          }
+        : null;
     const recurrenceChanged = !isSameRecurrence(todo.recurrence, recurrence);
+    const recurrenceSeriesChanged = !isSameRecurrenceSeries(
+      todo.recurrenceSeries,
+      recurrenceSeries
+    );
     if (reminderEnabled && !dueDate) {
       setStatus({ kind: "error", message: "请先设置截止日期" });
       return;
@@ -886,11 +1163,12 @@ export function App(): ReactElement {
     const reminderChanged = !isSameReminder(todo.reminder, reminder);
     if (
       nextText === todo.text &&
-      dueDate === (todo.dueDate ?? "") &&
+      nextDueDate === (todo.dueDate ?? "") &&
       !recurrenceChanged &&
+      !recurrenceSeriesChanged &&
       !reminderChanged
     ) {
-      setEditingTodo(null);
+      setEditingTodo((current) => (current === edit ? null : current));
       return;
     }
 
@@ -899,46 +1177,63 @@ export function App(): ReactElement {
       return;
     }
 
+    if (savingTodoEditIdsRef.current.has(todo.id)) {
+      return;
+    }
+
     const isAndroid = isAndroidReminderPlatform();
     const undoDocument = cloneDocument(activeList);
-    await runAction(async () => {
-      const request: UpdateTodoRequest = {
-        listId: activeList.id,
-        todoId: todo.id,
-        text: nextText,
-        dueDate: dueDate || null
-      };
-      if (recurrenceChanged) request.recurrence = recurrence;
-      if (reminderChanged) request.reminder = reminder;
-      const delivery = await persistTodoChangeWithReminderDelivery({
-        persist: () =>
-          persistTodoChange(undoDocument, "已撤销编辑待办", () => todoApi.updateTodo(request)),
-        onPersisted: (document) => {
-          setActiveDocument(document);
-          setEditingTodo(null);
-        },
-        requestPermission:
-          reminderEnabled && isAndroid ? requestTodoReminderPermission : null,
-        reconcile: reconcileTodoListReminders
-      });
-      await refreshListSummaries();
-      if (reminderEnabled && isAndroid) {
-        if (delivery.permissionFailed || !delivery.permission?.granted) {
-          return "提醒规则已保存，请在系统设置中允许通知";
+    savingTodoEditIdsRef.current.add(todo.id);
+    try {
+      await runAction(async () => {
+        const request: UpdateTodoRequest = {
+          listId: activeList.id,
+          todoId: todo.id,
+          text: nextText,
+          dueDate: nextDueDate || null
+        };
+        if (recurrenceChanged) request.recurrence = recurrence;
+        if (
+          recurrenceSeriesChanged ||
+          (recurrenceSeries && (recurrenceChanged || reminderChanged))
+        ) {
+          request.recurrenceSeries = recurrenceSeries;
         }
-        if (delivery.schedulingFailed) {
-          return "提醒规则已保存，但系统通知安排失败，请稍后重试";
+        if (reminderChanged) request.reminder = reminder;
+        const delivery = await persistTodoChangeWithReminderDelivery({
+          persist: () =>
+            persistTodoChange(undoDocument, "已撤销编辑待办", () => todoApi.updateTodo(request)),
+          onPersisted: (document) => {
+            if (activeListIdRef.current === document.id) {
+              setActiveDocument(document);
+            }
+            setEditingTodo((current) => (current === edit ? null : current));
+          },
+          requestPermission:
+            reminderEnabled && isAndroid ? requestTodoReminderPermission : null,
+          reconcile: reconcileTodoListReminders
+        });
+        await refreshListSummaries();
+        if (reminderEnabled && isAndroid) {
+          if (delivery.permissionFailed || !delivery.permission?.granted) {
+            return "提醒规则已保存，请在系统设置中允许通知";
+          }
+          if (delivery.schedulingFailed) {
+            return "提醒规则已保存，但系统通知安排失败，请稍后重试";
+          }
+          return !delivery.permission.exact
+            ? "已安排提醒，系统可能小幅延迟"
+            : "已安排到期提醒";
         }
-        return !delivery.permission.exact
-          ? "已安排提醒，系统可能小幅延迟"
-          : "已安排到期提醒";
-      }
-      if (isAndroid && delivery.schedulingFailed) {
-        return "待办已保存，但系统提醒清理失败，请稍后重试";
-      }
-      if (reminderEnabled) return "已保存提醒规则，将在手机端生效";
-      return undefined;
-    }, "已更新待办");
+        if (isAndroid && delivery.schedulingFailed) {
+          return "待办已保存，但系统提醒清理失败，请稍后重试";
+        }
+        if (reminderEnabled) return "已保存提醒规则，将在手机端生效";
+        return undefined;
+      }, "已更新待办");
+    } finally {
+      savingTodoEditIdsRef.current.delete(todo.id);
+    }
   }
 
   async function deleteTodoItem(menuState: TodoContextMenuState): Promise<void> {
@@ -964,7 +1259,45 @@ export function App(): ReactElement {
       );
       setActiveDocument(document);
       await refreshListSummaries();
-    }, "已删除待办");
+    }, menuState.todo.recurrenceSeries ? "已删除本次待办" : "已删除待办");
+  }
+
+  async function stopTodoSeries(menuState: TodoContextMenuState): Promise<void> {
+    if (!activeList || !todoApi || !menuState.todo.recurrenceSeries) return;
+    const undoDocument = cloneDocument(activeList);
+    setTodoContextMenu(null);
+    clearCopyTimer();
+
+    await runAction(async () => {
+      const document = await persistTodoChange(undoDocument, "已撤销停止重复系列", () =>
+        todoApi.updateTodo({
+          listId: menuState.listId,
+          todoId: menuState.todo.id,
+          text: menuState.todo.text,
+          recurrence: null,
+          recurrenceSeries: null
+        })
+      );
+      setActiveDocument(document);
+      await reconcileTodoListReminders(document);
+      await refreshListSummaries();
+    }, "已停止重复系列，历史记录已保留");
+  }
+
+  async function moveTodoToTop(menuState: TodoContextMenuState): Promise<void> {
+    setTodoContextMenu(null);
+    clearTodoLongPress();
+    if (!activeList || !todoApi || activeList.id !== menuState.listId) {
+      return;
+    }
+
+    const todo = activeList.todos.find((item) => item.id === menuState.todo.id);
+    const targetTodo = todo ? findTodoMoveToTopTarget(activeList.todos, todo) : null;
+    if (!todo || !targetTodo) {
+      return;
+    }
+
+    await reorderTodo(todo, targetTodo);
   }
 
   async function reorderTodo(todo: TodoItem, targetTodo: TodoItem): Promise<void> {
@@ -991,6 +1324,40 @@ export function App(): ReactElement {
       setActiveDocument(document);
       await refreshListSummaries();
     }, "已调整待办顺序");
+    clearDragState();
+  }
+
+  async function moveTodo(
+    todo: TodoItem,
+    targetPriority: Priority,
+    targetTodo?: TodoItem
+  ): Promise<void> {
+    if (
+      !activeList ||
+      !todoApi ||
+      todo.parentId ||
+      targetTodo?.parentId ||
+      (targetTodo?.priority !== undefined && targetTodo.priority !== targetPriority) ||
+      targetTodo?.id === todo.id
+    ) {
+      clearDragState();
+      return;
+    }
+
+    const request: MoveTodoRequest = {
+      listId: activeList.id,
+      todoId: todo.id,
+      targetPriority
+    };
+    if (targetTodo) request.targetTodoId = targetTodo.id;
+    const undoDocument = cloneDocument(activeList);
+    await runAction(async () => {
+      const document = await persistTodoChange(undoDocument, "已撤销跨优先级移动", () =>
+        todoApi.moveTodo(request)
+      );
+      setActiveDocument(document);
+      await refreshListSummaries();
+    }, `已移动到 ${targetPriority}`);
     clearDragState();
   }
 
@@ -1062,6 +1429,9 @@ export function App(): ReactElement {
       dueDate: todo.dueDate ?? "",
       recurrenceUnit: todo.recurrence?.unit ?? "none",
       recurrenceInterval: todo.recurrence?.interval ?? 1,
+      recurrenceWeekdays:
+        todo.recurrence?.weekdays ?? [getIsoWeekday(todo.dueDate ?? getTodayDateKey())],
+      recurrenceWeekdaysConfigured: Boolean(todo.recurrence?.weekdays?.length),
       reminderEnabled: Boolean(todo.reminder),
       reminderOffsetDays: todo.reminder?.offsetDays ?? DEFAULT_TODO_REMINDER.offsetDays,
       reminderTime: todo.reminder?.time ?? DEFAULT_TODO_REMINDER.time
@@ -1162,6 +1532,16 @@ export function App(): ReactElement {
     }
   }
 
+  function showTodoContextMenu(listId: string, todo: TodoItem, x: number, y: number): void {
+    clearCopyTimer();
+    setTodoContextMenu({
+      listId,
+      todo,
+      x: clampMenuPosition(x, window.innerWidth, todoContextMenuSize.width),
+      y: clampMenuPosition(y, window.innerHeight, todoContextMenuSize.height)
+    });
+  }
+
   function openTodoContextMenu(
     event: MouseEvent<HTMLLIElement>,
     listId: string,
@@ -1172,14 +1552,81 @@ export function App(): ReactElement {
     }
 
     event.preventDefault();
-    clearCopyTimer();
+    clearTodoLongPress();
+    const pointerType = (event.nativeEvent as globalThis.PointerEvent).pointerType;
+    if (pointerType && pointerType !== "mouse") {
+      suppressNextTodoClick(todo.id);
+    }
+    showTodoContextMenu(listId, todo, event.clientX, event.clientY);
+  }
 
-    setTodoContextMenu({
-      listId,
-      todo,
-      x: clampMenuPosition(event.clientX, window.innerWidth, todoContextMenuSize.width),
-      y: clampMenuPosition(event.clientY, window.innerHeight, todoContextMenuSize.height)
-    });
+  function startTodoLongPress(
+    event: ReactPointerEvent<HTMLLIElement>,
+    listId: string,
+    todo: TodoItem
+  ): void {
+    if (
+      event.pointerType === "mouse" ||
+      (event.target instanceof HTMLElement && event.target.closest(".todo-edit-input"))
+    ) {
+      return;
+    }
+
+    clearTodoLongPress();
+    const start = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+    todoLongPressStartRef.current = start;
+    todoLongPressTimerRef.current = window.setTimeout(() => {
+      if (todoLongPressStartRef.current?.pointerId !== start.pointerId) {
+        return;
+      }
+
+      todoLongPressTimerRef.current = null;
+      suppressNextTodoClick(todo.id);
+      showTodoContextMenu(listId, todo, start.x, start.y);
+    }, todoLongPressDurationMs);
+  }
+
+  function trackTodoLongPress(event: ReactPointerEvent<HTMLLIElement>): void {
+    const start = todoLongPressStartRef.current;
+    if (
+      start?.pointerId === event.pointerId &&
+      hasLongPressMoved(start.x, start.y, event.clientX, event.clientY)
+    ) {
+      clearTodoLongPress();
+    }
+  }
+
+  function suppressTodoClickAfterLongPress(
+    event: MouseEvent<HTMLLIElement>,
+    todoId: string
+  ): void {
+    const suppressedClick = suppressedTodoClickRef.current;
+    if (!suppressedClick || suppressedClick.todoId !== todoId) {
+      return;
+    }
+
+    suppressedTodoClickRef.current = null;
+    if (suppressedClick.expiresAt < Date.now()) {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function suppressNextTodoClick(todoId: string): void {
+    suppressedTodoClickRef.current = {
+      todoId,
+      expiresAt: Date.now() + todoLongPressClickSuppressionMs
+    };
+  }
+
+  function clearTodoLongPress(): void {
+    if (todoLongPressTimerRef.current !== null) {
+      window.clearTimeout(todoLongPressTimerRef.current);
+      todoLongPressTimerRef.current = null;
+    }
+    todoLongPressStartRef.current = null;
   }
 
   function startDraggingTodo(todo: TodoItem): void {
@@ -1190,7 +1637,7 @@ export function App(): ReactElement {
 
   function clearDragState(): void {
     setDraggingTodo(null);
-    setDragOverTodoId(null);
+    setTodoDropTarget(null);
   }
 
   function clearCopyTimer(): void {
@@ -1355,11 +1802,13 @@ export function App(): ReactElement {
     const api = todoApi;
     if (!api?.listBackups) {
       setBackups([]);
+      setBackupPolicy(null);
       return;
     }
     setIsBackupsLoading(true);
     try {
-      setBackups(await api.listBackups?.());
+      setBackups(await api.listBackups());
+      setBackupPolicy(api.getBackupPolicy ? await api.getBackupPolicy().catch(() => null) : null);
     } catch (error) {
       setStatus({ kind: "error", message: readApiError(error) });
     } finally {
@@ -1389,8 +1838,17 @@ export function App(): ReactElement {
       setLists(summaries);
       const preferred = summaries.find((list) => list.id === activeListIdRef.current) ?? summaries[0];
       setActiveDocument(preferred ? await api.readTodoList(preferred.id) : null);
-      setBackups((await api.listBackups?.()) ?? []);
+      await loadBackups();
     }, "云端备份已恢复");
+  }
+
+  function toggleBackupReason(reason: SyncBackupReason): void {
+    setExpandedBackupReasons((current) => {
+      const next = new Set(current);
+      if (next.has(reason)) next.delete(reason);
+      else next.add(reason);
+      return next;
+    });
   }
 
   function exportSyncDiagnostics(): void {
@@ -1404,6 +1862,10 @@ export function App(): ReactElement {
       pendingOperations: syncStatus?.pendingOperations ?? 0,
       lastSyncedAt: syncStatus?.lastSyncedAt ?? null,
       lastError: syncStatus?.lastError ?? null,
+      localMirrorSource: syncStatus?.localMirrorSource ?? null,
+      localMirrorSavedAt: syncStatus?.localMirrorSavedAt ?? null,
+      localMirrorLocation: syncStatus?.localMirrorLocation ?? null,
+      localMirrorError: syncStatus?.localMirrorError ?? null,
       serverUrl: savedRemoteConfig?.serverUrl ?? null,
       activeListId: activeList?.id ?? null,
       todoCount: activeList?.todos.length ?? 0
@@ -1482,8 +1944,13 @@ export function App(): ReactElement {
           <div><dt>协议</dt><dd>{syncStatus?.protocolVersion ?? "-"}</dd></div>
           <div><dt>待同步</dt><dd>{syncStatus?.pendingOperations ?? 0}</dd></div>
           <div><dt>最后同步</dt><dd>{syncStatus?.lastSyncedAt ? formatFullDateTime(syncStatus.lastSyncedAt) : "暂无"}</dd></div>
+          <div><dt>本地镜像</dt><dd>{syncStatus?.localMirrorError ? "异常" : syncStatus?.localMirrorSavedAt ? "正常" : "未创建"}</dd></div>
+          <div><dt>镜像来源</dt><dd>{syncStatus?.localMirrorSource === "previous" ? "上一份" : syncStatus?.localMirrorSource === "latest" ? "最新" : "-"}</dd></div>
+          <div><dt>镜像保存</dt><dd>{syncStatus?.localMirrorSavedAt ? formatFullDateTime(syncStatus.localMirrorSavedAt) : "暂无"}</dd></div>
+          <div><dt>镜像位置</dt><dd title={syncStatus?.localMirrorLocation}>{syncStatus?.localMirrorLocation ?? "未启用"}</dd></div>
         </dl>
         {syncStatus?.lastError ? <p className="diagnostic-error">{syncStatus.lastError}</p> : null}
+        {syncStatus?.localMirrorError ? <p className="diagnostic-error">本地镜像：{syncStatus.localMirrorError}</p> : null}
         <div className="settings-actions">
           <button type="button" disabled={!todoApi?.retrySync} onClick={() => void retryRemoteSync()}>
             <RefreshCw size={17} />立即同步
@@ -1515,22 +1982,64 @@ export function App(): ReactElement {
         {!todoApi?.listBackups ? (
           <p className="settings-note">本地模式不使用云端备份。</p>
         ) : backups.length > 0 ? (
-          <div className="backup-list">
-            {backups.map((backup) => (
-              <article className="backup-item" key={backup.id}>
-                <div>
-                  <strong>{formatFullDateTime(backup.createdAt)}</strong>
-                  <span>{formatBackupReason(backup.reason)} · v{backup.snapshotVersion} · {formatFileSize(backup.size)}</span>
+          <div className="backup-overview">
+            <div className="backup-summary" aria-label="云端备份保留情况">
+              {backupGroups.map((group) => (
+                <div key={group.reason}>
+                  <span>{group.shortLabel}</span>
+                  <strong>
+                    {group.items.length}
+                    {group.limit === null ? "" : ` / ${group.limit}`}
+                  </strong>
                 </div>
-                <div className="backup-actions">
-                  <button className="icon-button" type="button" title="下载备份" aria-label={`下载 ${backup.createdAt} 的备份`} onClick={() => void downloadCloudBackup(backup.id)}>
-                    <Download size={15} />
-                  </button>
-                  <button className="icon-button" type="button" title="恢复备份" aria-label={`恢复 ${backup.createdAt} 的备份`} onClick={() => void restoreCloudBackup(backup)}>
-                    <History size={15} />
-                  </button>
+              ))}
+              <div className="total">
+                <span>总计</span>
+                <strong>
+                  {backups.length}
+                  {backupPolicy ? ` / ${backupPolicy.total}` : ""}
+                </strong>
+              </div>
+            </div>
+            {backupGroups.filter((group) => group.items.length > 0).map((group) => (
+              <section className="backup-group" key={group.reason}>
+                <div className="backup-group-heading">
+                  <span>
+                    <strong>{group.label}</strong>
+                    <small>{group.items.length}{group.limit === null ? "" : ` / ${group.limit}`}</small>
+                  </span>
+                  {group.visibleItems.length < group.items.length || group.isExpanded ? (
+                    <button
+                      className="icon-button"
+                      type="button"
+                      title={group.isExpanded ? `收起${group.label}` : `展开全部${group.label}`}
+                      aria-label={group.isExpanded ? `收起${group.label}` : `展开全部${group.label}`}
+                      aria-expanded={group.isExpanded}
+                      onClick={() => toggleBackupReason(group.reason)}
+                    >
+                      {group.isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                    </button>
+                  ) : null}
                 </div>
-              </article>
+                <div className="backup-list">
+                  {group.visibleItems.map((backup) => (
+                    <article className="backup-item" key={backup.id}>
+                      <div>
+                        <strong>{formatFullDateTime(backup.createdAt)}</strong>
+                        <span>v{backup.snapshotVersion} · {formatFileSize(backup.size)}</span>
+                      </div>
+                      <div className="backup-actions">
+                        <button className="icon-button" type="button" title="下载备份" aria-label={`下载 ${backup.createdAt} 的备份`} onClick={() => void downloadCloudBackup(backup.id)}>
+                          <Download size={15} />
+                        </button>
+                        <button className="icon-button" type="button" title="恢复备份" aria-label={`恢复 ${backup.createdAt} 的备份`} onClick={() => void restoreCloudBackup(backup)}>
+                          <History size={15} />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </section>
             ))}
           </div>
         ) : (
@@ -1622,6 +2131,102 @@ export function App(): ReactElement {
     );
   }
 
+  function captureShortcutBinding(
+    action: ShortcutAction,
+    event: ReactKeyboardEvent<HTMLButtonElement>
+  ): void {
+    if (capturingShortcut !== action || event.repeat) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      setCapturingShortcut(null);
+      setShortcutError("");
+      return;
+    }
+
+    const binding = createShortcutBinding(event);
+    if (!binding) {
+      setShortcutError("请按下包含普通按键的组合键");
+      return;
+    }
+    const validation = validateShortcutBinding(shortcutSettings, action, binding);
+    if (!validation.valid) {
+      setShortcutError(validation.message);
+      return;
+    }
+
+    const nextSettings = updateShortcutBinding(shortcutSettings, action, binding);
+    if (!writeShortcutSettings(window.localStorage, nextSettings)) {
+      setShortcutError("快捷键保存失败，请检查当前设备的存储权限");
+      return;
+    }
+    setShortcutSettings(nextSettings);
+    setCapturingShortcut(null);
+    setShortcutError("");
+    setStatus({ kind: "idle", message: "快捷键已保存" });
+  }
+
+  function resetShortcuts(): void {
+    const nextSettings = createDefaultShortcutSettings();
+    if (!writeShortcutSettings(window.localStorage, nextSettings)) {
+      setShortcutError("快捷键保存失败，请检查当前设备的存储权限");
+      return;
+    }
+    setShortcutSettings(nextSettings);
+    setCapturingShortcut(null);
+    setShortcutError("");
+    setStatus({ kind: "idle", message: "快捷键已恢复默认" });
+  }
+
+  function renderShortcutPanel(): ReactElement {
+    return (
+      <section className="settings-panel shortcut-panel">
+        <div className="settings-heading-row">
+          <span><Keyboard size={17} />快捷键</span>
+          <button type="button" onClick={resetShortcuts}>
+            <RefreshCw size={15} />恢复默认
+          </button>
+        </div>
+        <div className="shortcut-list">
+          {shortcutActions.map((action) => {
+            const meta = shortcutMeta[action];
+            const isCapturing = capturingShortcut === action;
+            return (
+              <div className="shortcut-row" key={action}>
+                <div>
+                  <strong>{meta.label}</strong>
+                  <small>{meta.description}</small>
+                </div>
+                <button
+                  className={isCapturing ? "shortcut-binding capturing" : "shortcut-binding"}
+                  type="button"
+                  aria-label={`修改${meta.label}快捷键`}
+                  aria-pressed={isCapturing}
+                  title={`修改${meta.label}快捷键`}
+                  onClick={() => {
+                    setCapturingShortcut(action);
+                    setShortcutError("");
+                  }}
+                  onKeyDown={(event) => captureShortcutBinding(action, event)}
+                  onBlur={() =>
+                    setCapturingShortcut((current) => (current === action ? null : current))
+                  }
+                >
+                  <kbd>
+                    {isCapturing
+                      ? "请按组合键"
+                      : formatShortcut(shortcutSettings.bindings[action])}
+                  </kbd>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        {shortcutError ? <p className="diagnostic-error">{shortcutError}</p> : null}
+      </section>
+    );
+  }
+
   function renderSettingsContent(): ReactElement {
     return (
       <div className="settings-content">
@@ -1635,6 +2240,9 @@ export function App(): ReactElement {
           ], [
             "ai",
             "AI 复盘"
+          ], [
+            "shortcuts",
+            "快捷键"
           ]] as const).map(([tab, label]) => (
             <button
               className={settingsTab === tab ? "active" : ""}
@@ -1652,6 +2260,7 @@ export function App(): ReactElement {
           {settingsTab === "sync" ? <>{renderSyncPanel()}{renderDiagnosticsPanel()}</> : null}
           {settingsTab === "backup" ? renderBackupPanel() : null}
           {settingsTab === "ai" ? renderAiPanel() : null}
+          {settingsTab === "shortcuts" ? renderShortcutPanel() : null}
         </div>
       </div>
     );
@@ -1893,7 +2502,7 @@ export function App(): ReactElement {
               <button
                 className={`icon-button search-trigger${isSearchOpen ? " active" : ""}`}
                 type="button"
-                title="搜索待办（Ctrl+F）"
+                title={`搜索待办（${formatShortcut(shortcutSettings.bindings.search)}）`}
                 aria-label="搜索待办"
                 aria-pressed={isSearchOpen}
                 onClick={openTodoSearch}
@@ -1903,24 +2512,48 @@ export function App(): ReactElement {
             </div>
             {workspaceView === "todos" ? (
               <div className="date-filter-area">
-                <div className="date-filters" aria-label="创建日期筛选">
-                  {([
-                    ["all", "全部"],
-                    ["today", "今天"],
-                    ["week", "本周"],
-                    ["month", "本月"],
-                    ["custom", "自定义日期"]
-                  ] as const).map(([value, label]) => (
-                    <button
-                      className={dateFilter === value ? "active" : ""}
-                      type="button"
-                      key={value}
-                      disabled={isSearchActive}
-                      onClick={() => setDateFilter(value)}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="date-filter-controls">
+                  <div className="date-filter-field" role="group" aria-label="日期筛选维度">
+                    {([
+                      ["completedAt", "完成日期"],
+                      ["createdAt", "创建日期"]
+                    ] as const).map(([value, label]) => (
+                      <button
+                        className={dateFilterField === value ? "active" : ""}
+                        type="button"
+                        key={value}
+                        disabled={isSearchActive}
+                        aria-pressed={dateFilterField === value}
+                        onClick={() => setDateFilterField(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div
+                    className="date-filters"
+                    role="group"
+                    aria-label={dateFilterField === "completedAt" ? "完成日期筛选" : "创建日期筛选"}
+                  >
+                    {([
+                      ["all", "全部"],
+                      ["today", "今天"],
+                      ["week", "本周"],
+                      ["month", "本月"],
+                      ["custom", "自定义日期"]
+                    ] as const).map(([value, label]) => (
+                      <button
+                        className={dateFilter === value ? "active" : ""}
+                        type="button"
+                        key={value}
+                        disabled={isSearchActive}
+                        aria-pressed={dateFilter === value}
+                        onClick={() => setDateFilter(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 {dateFilter === "custom" ? (
                   <div className="custom-date-range">
@@ -2082,7 +2715,24 @@ export function App(): ReactElement {
         ) : activeList ? (
           <div className="priority-grid">
             {PRIORITIES.map((priority) => (
-              <section className={`priority-section priority-${priority.toLowerCase()}`} key={priority}>
+              <section
+                className={[
+                  "priority-section",
+                  `priority-${priority.toLowerCase()}`,
+                  canDragTodos && draggingTodoItem && !draggingTodoItem.parentId
+                    ? "drag-available"
+                    : "",
+                  todoDropTarget?.priority === priority ? "drag-hover" : ""
+                ].filter(Boolean).join(" ")}
+                key={priority}
+                onDragLeave={(event) => {
+                  const nextTarget = event.relatedTarget;
+                  if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return;
+                  setTodoDropTarget((current) =>
+                    current?.priority === priority ? null : current
+                  );
+                }}
+              >
                 <div className="priority-controls">
                   <div className="priority-heading">
                     <div>
@@ -2102,6 +2752,7 @@ export function App(): ReactElement {
                     <textarea
                       className="todo-draft-input"
                       value={drafts[priority]}
+                      disabled={savingTodoPriority !== null}
                       onChange={(event) =>
                         setDrafts((current) => ({ ...current, [priority]: event.target.value }))
                       }
@@ -2109,13 +2760,20 @@ export function App(): ReactElement {
                       placeholder={`添加 ${priority} 待办`}
                       aria-label={`添加 ${priority} 待办`}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter" && event.ctrlKey) {
+                        if (matchesShortcut(event, shortcutSettings.bindings.submitAdd)) {
                           event.preventDefault();
+                          event.stopPropagation();
                           void addTodo(priority);
                         }
                       }}
                     />
-                    <button className="icon-button" type="submit" title="添加" aria-label="添加待办">
+                    <button
+                      className="icon-button"
+                      type="submit"
+                      title="添加"
+                      aria-label="添加待办"
+                      disabled={savingTodoPriority !== null}
+                    >
                       <Plus size={18} />
                     </button>
                   </form>
@@ -2124,12 +2782,15 @@ export function App(): ReactElement {
                 <ul className="todo-list">
                   {(visibleTodosByPriority.get(priority) ?? []).map((todo) => {
                     const isEditing = editingTodo?.todoId === todo.id;
+                    const isSavingSubtask = savingSubtaskParentId === todo.id;
                     const isCompletionEffectActive =
                       Boolean(activeList) &&
                       todo.completed &&
                       completionEffectKeys.has(createTodoKey(activeList.id, todo.id));
                     const isDragging = draggingTodo?.todoId === todo.id;
-                    const isDragTarget = dragOverTodoId === todo.id;
+                    const isDraggingFamilyMember =
+                      !isDragging && draggingTodoFamilyIds.has(todo.id);
+                    const isDragTarget = todoDropTarget?.targetTodoId === todo.id;
                     const childTodos = activeList.todos.filter((item) => item.parentId === todo.id);
                     const completedChildren = childTodos.filter((item) => item.completed).length;
                     const completedSubtasksExpanded = expandedCompletedSubtaskKeys.has(
@@ -2144,6 +2805,7 @@ export function App(): ReactElement {
                       isEditing ? "editing" : "",
                       isCompletionEffectActive ? "completion-effect" : "",
                       isDragging ? "dragging" : "",
+                      isDraggingFamilyMember ? "dragging-family-member" : "",
                       isDragTarget ? "drag-target" : "",
                       isCurrentSearchResult ? "search-current" : "",
                       notificationTargetTodoId === todo.id ? "reminder-target" : ""
@@ -2159,38 +2821,57 @@ export function App(): ReactElement {
                         }}
                         className={todoClassName}
                         draggable={
-                          !isSearchActive && !isEditing && subtaskDraft?.parentId !== todo.id
+                          canDragTodos && !isEditing && subtaskDraft?.parentId !== todo.id
                         }
                         onContextMenu={(event) => openTodoContextMenu(event, activeList.id, todo)}
+                        onPointerDown={(event) =>
+                          startTodoLongPress(event, activeList.id, todo)
+                        }
+                        onPointerMove={trackTodoLongPress}
+                        onPointerUp={clearTodoLongPress}
+                        onPointerCancel={clearTodoLongPress}
+                        onClickCapture={(event) =>
+                          suppressTodoClickAfterLongPress(event, todo.id)
+                        }
                         onDragStart={(event) => {
                           startDraggingTodo(todo);
                           event.dataTransfer.effectAllowed = "move";
                           event.dataTransfer.setData("text/plain", todo.id);
+                          setTodoDragPreview(
+                            event.dataTransfer,
+                            todo,
+                            countTodoDescendants(activeList.todos, todo.id)
+                          );
                         }}
                         onDragOver={(event) => {
                           const draggedTodo = activeList.todos.find(
                             (item) => item.id === draggingTodo?.todoId
                           );
-                          if (
-                            !draggedTodo ||
-                            draggedTodo.priority !== todo.priority ||
-                            draggedTodo.parentId !== todo.parentId ||
-                            draggedTodo.id === todo.id
-                          ) {
+                          if (!draggedTodo || draggedTodo.id === todo.id) {
+                            event.dataTransfer.dropEffect = "none";
+                            setTodoDropTarget(null);
+                            return;
+                          }
+
+                          const isValidRootTarget = !draggedTodo.parentId && !todo.parentId;
+                          const isValidChildTarget =
+                            Boolean(draggedTodo.parentId) &&
+                            draggedTodo.priority === todo.priority &&
+                            draggedTodo.parentId === todo.parentId;
+                          if (!isValidRootTarget && !isValidChildTarget) {
+                            event.dataTransfer.dropEffect = "none";
+                            setTodoDropTarget(null);
                             return;
                           }
 
                           event.preventDefault();
+                          event.stopPropagation();
                           event.dataTransfer.dropEffect = "move";
-                          setDragOverTodoId(todo.id);
-                        }}
-                        onDragLeave={() => {
-                          if (dragOverTodoId === todo.id) {
-                            setDragOverTodoId(null);
-                          }
+                          setTodoDropTarget({ priority: todo.priority, targetTodoId: todo.id });
                         }}
                         onDrop={(event) => {
                           event.preventDefault();
+                          event.stopPropagation();
                           const draggedTodo = activeList.todos.find(
                             (item) => item.id === draggingTodo?.todoId
                           );
@@ -2199,6 +2880,14 @@ export function App(): ReactElement {
                             return;
                           }
 
+                          if (!draggedTodo.parentId && !todo.parentId) {
+                            if (draggedTodo.priority === todo.priority) {
+                              void reorderTodo(draggedTodo, todo);
+                            } else {
+                              void moveTodo(draggedTodo, todo.priority, todo);
+                            }
+                            return;
+                          }
                           void reorderTodo(draggedTodo, todo);
                         }}
                         onDragEnd={clearDragState}
@@ -2212,7 +2901,7 @@ export function App(): ReactElement {
                           {todo.completed ? <Check size={16} /> : <Circle size={16} />}
                         </button>
                         {isEditing ? (
-                          <div className="todo-edit-fields">
+                          <div ref={todoEditFieldsRef} className="todo-edit-fields">
                             <textarea
                               ref={editingTextareaRef}
                               className="todo-edit-input"
@@ -2226,16 +2915,7 @@ export function App(): ReactElement {
                               onKeyDown={(event) => {
                                 if (event.key === "Enter" && event.ctrlKey) {
                                   event.preventDefault();
-                                  void saveTodoEdit(
-                                    todo,
-                                    editingTodo.text,
-                                    editingTodo.dueDate,
-                                    editingTodo.recurrenceUnit,
-                                    editingTodo.recurrenceInterval,
-                                    editingTodo.reminderEnabled,
-                                    editingTodo.reminderOffsetDays,
-                                    editingTodo.reminderTime
-                                  );
+                                  void saveTodoEdit(todo, editingTodo);
                                 }
                                 if (event.key === "Escape") setEditingTodo(null);
                               }}
@@ -2246,12 +2926,27 @@ export function App(): ReactElement {
                                 <select
                                   value={editingTodo.recurrenceUnit}
                                   aria-label="重复周期"
-                                  onChange={(event) =>
+                                  onChange={(event) => {
+                                    const recurrenceUnit = event.target.value as
+                                      | TodoRecurrenceUnit
+                                      | "none";
                                     setEditingTodo({
                                       ...editingTodo,
-                                      recurrenceUnit: event.target.value as TodoRecurrenceUnit | "none"
-                                    })
-                                  }
+                                      recurrenceUnit,
+                                      dueDate:
+                                        recurrenceUnit === "week" && !editingTodo.dueDate
+                                          ? getSelectedDateOnOrAfter(
+                                              getTodayDateKey(),
+                                              editingTodo.recurrenceWeekdays
+                                            )
+                                          : editingTodo.dueDate,
+                                      recurrenceWeekdaysConfigured:
+                                        recurrenceUnit === "week"
+                                          ? editingTodo.recurrenceUnit !== "week" ||
+                                            editingTodo.recurrenceWeekdaysConfigured
+                                          : false
+                                    });
+                                  }}
                                 >
                                   <option value="none">不重复</option>
                                   <option value="day">按天</option>
@@ -2279,6 +2974,43 @@ export function App(): ReactElement {
                                 </label>
                               ) : null}
                             </div>
+                            {editingTodo.recurrenceUnit === "week" ? (
+                              <div className="weekday-selector" aria-label="重复星期">
+                                {TODO_WEEKDAYS.map((weekday) => {
+                                  const selected = editingTodo.recurrenceWeekdays.includes(weekday);
+                                  return (
+                                    <button
+                                      className={selected ? "active" : ""}
+                                      type="button"
+                                      key={weekday}
+                                      aria-label={`周${formatWeekdayShort(weekday)}`}
+                                      aria-pressed={selected}
+                                      onClick={() => {
+                                        const recurrenceWeekdays = toggleWeekday(
+                                          editingTodo.recurrenceWeekdays,
+                                          weekday
+                                        );
+                                        setEditingTodo({
+                                          ...editingTodo,
+                                          recurrenceWeekdays,
+                                          dueDate:
+                                            editingTodo.dueDate ||
+                                            (recurrenceWeekdays.length > 0
+                                              ? getSelectedDateOnOrAfter(
+                                                  getTodayDateKey(),
+                                                  recurrenceWeekdays
+                                                )
+                                              : ""),
+                                          recurrenceWeekdaysConfigured: true
+                                        });
+                                      }}
+                                    >
+                                      {formatWeekdayShort(weekday)}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
                             <div className="todo-edit-reminder">
                               <label className="reminder-toggle">
                                 <Bell size={15} />
@@ -2330,7 +3062,6 @@ export function App(): ReactElement {
                             </div>
                             <div className="todo-edit-actions">
                               <label className="due-date-field">
-                                <CalendarDays size={15} />
                                 <input
                                   type="date"
                                   value={editingTodo.dueDate}
@@ -2340,16 +3071,7 @@ export function App(): ReactElement {
                                   aria-label="截止日期"
                                 />
                               </label>
-                              <button type="button" onClick={() => void saveTodoEdit(
-                                todo,
-                                editingTodo.text,
-                                editingTodo.dueDate,
-                                editingTodo.recurrenceUnit,
-                                editingTodo.recurrenceInterval,
-                                editingTodo.reminderEnabled,
-                                editingTodo.reminderOffsetDays,
-                                editingTodo.reminderTime
-                              )}>
+                              <button type="button" onClick={() => void saveTodoEdit(todo, editingTodo)}>
                                 <Check size={16} />保存
                               </button>
                               <button className="icon-button" type="button" title="取消" aria-label="取消编辑" onClick={() => setEditingTodo(null)}>
@@ -2384,7 +3106,7 @@ export function App(): ReactElement {
                                 <span className="created-date"><CalendarDays size={13} />创建 {formatTodoDate(todo.createdAt)}</span>
                               ) : null}
                               {todo.recurrence ? (
-                                <span><RefreshCw size={13} />每 {todo.recurrence.interval} {formatRecurrenceUnit(todo.recurrence.unit)}</span>
+                                <span><RefreshCw size={13} />{formatTodoRecurrence(todo.recurrence)}</span>
                               ) : null}
                               {todo.reminder ? (
                                 <span><Bell size={13} />{formatTodoReminder(todo.reminder)}</span>
@@ -2417,21 +3139,44 @@ export function App(): ReactElement {
                         )}
                         {subtaskDraft?.parentId === todo.id ? (
                           <form
+                            ref={subtaskFormRef}
                             className="subtask-form"
+                            aria-busy={isSavingSubtask}
                             onSubmit={(event) => {
                               event.preventDefault();
-                              void addSubtask(todo);
+                              void addSubtask(todo, "close");
                             }}
                           >
-                            <input
+                            <textarea
+                              ref={subtaskInputRef}
+                              className="subtask-input"
                               value={subtaskDraft.text}
-                              onChange={(event) => setSubtaskDraft({ ...subtaskDraft, text: event.target.value })}
+                              rows={1}
+                              onChange={(event) => {
+                                resizeSubtaskTextarea(event.currentTarget);
+                                setSubtaskDraft({ ...subtaskDraft, text: event.target.value });
+                              }}
                               placeholder="添加子待办"
                               aria-label="子待办内容"
                               autoFocus
+                              disabled={isSavingSubtask}
+                              onKeyDown={(event) => {
+                                const mode = resolveSubtaskSubmitMode(event, shortcutSettings);
+                                if (!mode) {
+                                  if (shouldPreventUnmatchedModifiedEnter(event)) {
+                                    event.preventDefault();
+                                  }
+                                  return;
+                                }
+                                event.preventDefault();
+                                event.stopPropagation();
+                                void addSubtask(todo, mode);
+                              }}
                             />
-                            <button className="icon-button" type="submit" title="添加" aria-label="添加子待办"><Plus size={16} /></button>
-                            <button className="icon-button" type="button" title="取消" aria-label="取消添加子待办" onClick={() => setSubtaskDraft(null)}><X size={16} /></button>
+                            <button className="icon-button" type="submit" title="添加" aria-label="添加子待办" disabled={isSavingSubtask}>
+                              {isSavingSubtask ? <Loader2 className="spin" size={16} /> : <Plus size={16} />}
+                            </button>
+                            <button className="icon-button" type="button" title="取消" aria-label="取消添加子待办" disabled={isSavingSubtask} onClick={() => setSubtaskDraft(null)}><X size={16} /></button>
                           </form>
                         ) : null}
                       </li>
@@ -2442,6 +3187,42 @@ export function App(): ReactElement {
                       {isSearchActive ? "没有匹配的待办" : "暂无待办"}
                     </li>
                   ) : null}
+                  <li
+                    className={[
+                      "todo-column-drop-zone",
+                      todoDropTarget?.priority === priority && !todoDropTarget.targetTodoId
+                        ? "active"
+                        : ""
+                    ].filter(Boolean).join(" ")}
+                    onDragOver={(event) => {
+                      const draggedTodo = activeList.todos.find(
+                        (item) => item.id === draggingTodo?.todoId
+                      );
+                      if (!canDragTodos || !draggedTodo || draggedTodo.parentId) {
+                        event.dataTransfer.dropEffect = "none";
+                        setTodoDropTarget(null);
+                        return;
+                      }
+                      event.preventDefault();
+                      event.stopPropagation();
+                      event.dataTransfer.dropEffect = "move";
+                      setTodoDropTarget({ priority });
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      const draggedTodo = activeList.todos.find(
+                        (item) => item.id === draggingTodo?.todoId
+                      );
+                      if (!draggedTodo || draggedTodo.parentId) {
+                        clearDragState();
+                        return;
+                      }
+                      void moveTodo(draggedTodo, priority);
+                    }}
+                  >
+                    <span>放到 {priority} 末尾</span>
+                  </li>
                 </ul>
               </section>
             ))}
@@ -2467,13 +3248,33 @@ export function App(): ReactElement {
             onClick={(event) => event.stopPropagation()}
           >
             <button
+              className="todo-context-menu-item"
+              type="button"
+              role="menuitem"
+              disabled={!contextMenuMoveToTopTarget}
+              onClick={() => void moveTodoToTop(todoContextMenu)}
+            >
+              <ArrowUpToLine size={15} />
+              移动到顶端
+            </button>
+            <button
+              className="todo-context-menu-item"
+              type="button"
+              role="menuitem"
+              hidden={!todoContextMenu.todo.recurrenceSeries}
+              onClick={() => void stopTodoSeries(todoContextMenu)}
+            >
+              <X size={15} />
+              停止重复系列
+            </button>
+            <button
               className="todo-context-menu-item danger"
               type="button"
               role="menuitem"
               onClick={() => void deleteTodoItem(todoContextMenu)}
             >
               <Trash2 size={15} />
-              删除待办
+              {todoContextMenu.todo.recurrenceSeries ? "删除本次" : "删除待办"}
             </button>
           </div>
         ) : null}
@@ -2590,12 +3391,6 @@ function formatFullDateTime(value: string): string {
   }).format(date);
 }
 
-function formatBackupReason(reason: SyncBackupSummary["reason"]): string {
-  if (reason === "daily") return "每日备份";
-  if (reason === "pre-restore") return "恢复前备份";
-  return "写入前备份";
-}
-
 function formatFileSize(size: number): string {
   if (size < 1024) return `${size} B`;
   return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`;
@@ -2607,12 +3402,90 @@ function formatRecurrenceUnit(unit: TodoRecurrenceUnit): string {
   return "月";
 }
 
+function formatTodoRecurrence(recurrence: NonNullable<TodoItem["recurrence"]>): string {
+  const interval = `每 ${recurrence.interval} ${formatRecurrenceUnit(recurrence.unit)}`;
+  if (!recurrence.weekdays?.length) return interval;
+  return `${interval} · ${recurrence.weekdays
+    .map((weekday) => `周${formatWeekdayShort(weekday)}`)
+    .join("、")}`;
+}
+
 function isSameRecurrence(
   current: TodoItem["recurrence"],
   next: TodoItem["recurrence"] | null
 ): boolean {
   if (!current && !next) return true;
-  return Boolean(current && next && current.unit === next.unit && current.interval === next.interval);
+  return Boolean(
+    current &&
+      next &&
+      current.unit === next.unit &&
+      current.interval === next.interval &&
+      current.timeZone === next.timeZone &&
+      isSameNumberArray(current.weekdays, next.weekdays) &&
+      isSameStringArray(current.skippedDates, next.skippedDates)
+  );
+}
+
+function isSameRecurrenceSeries(
+  current: TodoItem["recurrenceSeries"],
+  next: TodoItem["recurrenceSeries"] | null
+): boolean {
+  if (!current && !next) return true;
+  return Boolean(
+    current &&
+      next &&
+      current.id === next.id &&
+      current.anchorDate === next.anchorDate &&
+      current.occurrenceDate === next.occurrenceDate
+  );
+}
+
+function isSameNumberArray(left: number[] | undefined, right: number[] | undefined): boolean {
+  if (!left || !right) return left === right;
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function isSameStringArray(left: string[] | undefined, right: string[] | undefined): boolean {
+  if (!left || !right) return left === right;
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function toggleWeekday(weekdays: TodoWeekday[], weekday: TodoWeekday): TodoWeekday[] {
+  return weekdays.includes(weekday)
+    ? weekdays.filter((item) => item !== weekday)
+    : [...weekdays, weekday].sort((left, right) => left - right);
+}
+
+function formatWeekdayShort(weekday: TodoWeekday): string {
+  return (["一", "二", "三", "四", "五", "六", "日"] as const)[weekday - 1] ?? "";
+}
+
+function getIsoWeekday(date: string): TodoWeekday {
+  const value = new Date(`${date}T12:00:00`);
+  const weekday = value.getDay() || 7;
+  return TODO_WEEKDAYS.includes(weekday as TodoWeekday) ? (weekday as TodoWeekday) : 1;
+}
+
+function getSelectedDateOnOrAfter(date: string, weekdays: TodoWeekday[]): string {
+  const candidate = new Date(`${date}T12:00:00`);
+  for (let offset = 0; offset < 7; offset += 1) {
+    if (weekdays.includes(getIsoWeekday(formatDateInputValue(candidate)))) {
+      return formatDateInputValue(candidate);
+    }
+    candidate.setDate(candidate.getDate() + 1);
+  }
+  return date;
+}
+
+function formatDateInputValue(date: Date): string {
+  const year = date.getFullYear();
+  const month = `${date.getMonth() + 1}`.padStart(2, "0");
+  const day = `${date.getDate()}`.padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getCurrentTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 }
 
 function isSameReminder(
@@ -2678,6 +3551,11 @@ function resizeTodoEditTextarea(textarea: HTMLTextAreaElement): void {
   textarea.style.height = `${Math.min(textarea.scrollHeight, 320)}px`;
 }
 
+function resizeSubtaskTextarea(textarea: HTMLTextAreaElement): void {
+  textarea.style.height = "auto";
+  textarea.style.height = `${Math.min(textarea.scrollHeight, 144)}px`;
+}
+
 function cloneDocument(document: TodoListDocument): TodoListDocument {
   return {
     ...document,
@@ -2700,6 +3578,45 @@ function isEditableShortcutTarget(target: EventTarget | null): boolean {
 
 function createTodoKey(listId: string, todoId: string): string {
   return `${listId}:${todoId}`;
+}
+
+function countTodoDescendants(todos: TodoItem[], todoId: string): number {
+  return collectTodoFamilyIds(todos, todoId).size - 1;
+}
+
+function collectTodoFamilyIds(todos: TodoItem[], todoId: string): Set<string> {
+  const familyIds = new Set([todoId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const todo of todos) {
+      if (todo.parentId && familyIds.has(todo.parentId) && !familyIds.has(todo.id)) {
+        familyIds.add(todo.id);
+        changed = true;
+      }
+    }
+  }
+  return familyIds;
+}
+
+function setTodoDragPreview(
+  dataTransfer: DataTransfer,
+  todo: TodoItem,
+  descendantCount: number
+): void {
+  const preview = document.createElement("div");
+  preview.className = "todo-drag-preview";
+  const text = document.createElement("strong");
+  text.textContent = todo.text;
+  preview.append(text);
+  if (descendantCount > 0) {
+    const count = document.createElement("span");
+    count.textContent = `连同 ${descendantCount} 个子待办`;
+    preview.append(count);
+  }
+  document.body.append(preview);
+  dataTransfer.setDragImage(preview, 24, 20);
+  window.setTimeout(() => preview.remove(), 0);
 }
 
 function clampMenuPosition(position: number, viewportSize: number, menuSize: number): number {

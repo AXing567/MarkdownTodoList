@@ -1,13 +1,15 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addTodoToFile,
   createEmptyMarkdown,
   deleteTodoFromFile,
+  moveTodoInFile,
   parseMarkdown,
   reorderTodoInFile,
+  readTodoFile,
   readTodoReviews,
   saveTodoReviewToFile,
   setTodoCompletedInFile,
@@ -17,11 +19,98 @@ import {
 let tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
   tempDirs = [];
 });
 
 describe("markdownTodo", () => {
+  it("materializes independent weekday occurrences in Markdown idempotently", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-16T00:00:00.000Z"));
+    const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
+
+    const first = await addTodoToFile(filePath, "P1", "Submit report", {
+      dueDate: "2026-07-15",
+      recurrence: {
+        unit: "week",
+        interval: 1,
+        weekdays: [3, 5],
+        timeZone: "Asia/Shanghai"
+      },
+      recurrenceSeries: {
+        id: "series-report",
+        anchorDate: "2026-07-15",
+        occurrenceDate: "2026-07-15"
+      },
+      recurrenceKey: "series-report:2026-07-15",
+      reminder: { offsetDays: 0, time: "09:00" }
+    });
+    const second = await readTodoFile(filePath);
+
+    expect(first.map((todo) => todo.dueDate)).toEqual([
+      "2026-07-15",
+      "2026-07-17",
+      "2026-07-22"
+    ]);
+    expect(second).toHaveLength(first.length);
+    await expect(readFile(filePath, "utf8")).resolves.toContain(
+      '"recurrenceSeries":{"id":"series-report"'
+    );
+
+    const friday = second.find((todo) => todo.dueDate === "2026-07-17");
+    if (!friday) throw new Error("Expected Friday occurrence");
+    const afterDelete = await deleteTodoFromFile(filePath, friday.id);
+    expect(afterDelete.some((todo) => todo.dueDate === "2026-07-17")).toBe(false);
+    expect(
+      afterDelete.some((todo) => todo.recurrence?.skippedDates?.includes("2026-07-17"))
+    ).toBe(true);
+
+    const source = afterDelete.find((todo) => todo.dueDate === "2026-07-15");
+    if (!source) throw new Error("Expected source occurrence");
+    const stopped = await updateTodoTextInFile(
+      filePath,
+      source.id,
+      source.text,
+      undefined,
+      null,
+      undefined,
+      null
+    );
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]?.recurrenceSeries).toBeUndefined();
+  });
+
+  it("prunes surplus future occurrences already stored in Markdown", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-20T00:00:00.000Z"));
+    const metadata = (occurrenceDate: string): string =>
+      `<!-- todo-meta: ${JSON.stringify({
+        dueDate: occurrenceDate,
+        recurrence: {
+          unit: "week",
+          interval: 1,
+          weekdays: [1],
+          timeZone: "Asia/Shanghai"
+        },
+        recurrenceSeries: {
+          id: "series-monday",
+          anchorDate: "2026-07-20",
+          occurrenceDate
+        },
+        recurrenceKey: `series-monday:${occurrenceDate}`
+      })} -->`;
+    const filePath = await createTempTodoFile(
+      `# P0\n\n# P1\n\n# P2\n- [ ] Fill report form\n${metadata("2026-07-20")}\n- [ ] Fill report form\n${metadata("2026-07-27")}\n- [ ] Fill report form\n${metadata("2026-08-03")}\n`
+    );
+
+    const todos = await readTodoFile(filePath);
+    const content = await readFile(filePath, "utf8");
+
+    expect(todos.map((todo) => todo.dueDate)).toEqual(["2026-07-20"]);
+    expect(content).not.toContain("2026-07-27");
+    expect(content).not.toContain("2026-08-03");
+  });
   it("creates exactly one next occurrence when a recurring todo is completed", async () => {
     const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
     const [todo] = await addTodoToFile(filePath, "P0", "Daily standup", {
@@ -449,6 +538,64 @@ describe("markdownTodo", () => {
 
     await expect(reorderTodoInFile(filePath, firstTodo.id, otherTodo.id)).rejects.toThrow(
       "没有找到对应的待办事项。"
+    );
+  });
+
+  it("moves a root todo and all descendants across priority sections", async () => {
+    const filePath = await createTempTodoFile(
+      "# P0\n\n# P1\n- [ ] Parent\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-15T08:00:00.000Z"} -->\n' +
+        "  - [ ] Child\n    - [x] Grandchild\n- [ ] Stay P1\n\n" +
+        "# P2\n- [ ] Target\n"
+    );
+    const [parent, , , , target] = parseMarkdown(await readFile(filePath, "utf8"));
+    if (!parent || !target) throw new Error("Expected move test todos");
+
+    const todos = await moveTodoInFile(filePath, parent.id, "P2", target.id);
+
+    const movedTodos = todos.filter((todo) => todo.priority === "P2").slice(0, 3);
+    expect(movedTodos).toEqual([
+      expect.objectContaining({ text: "Parent", priority: "P2" }),
+      expect.objectContaining({ text: "Child", priority: "P2" }),
+      expect.objectContaining({ text: "Grandchild", priority: "P2" })
+    ]);
+    expect(movedTodos[1]?.parentId).toBe(movedTodos[0]?.id);
+    expect(movedTodos[2]?.parentId).toBe(movedTodos[1]?.id);
+    await expect(readFile(filePath, "utf8")).resolves.toBe(
+      "# P0\n\n# P1\n- [ ] Stay P1\n\n# P2\n- [ ] Parent\n" +
+        '<!-- todo-meta: {"createdAt":"2026-07-15T08:00:00.000Z"} -->\n' +
+        "  - [ ] Child\n    - [x] Grandchild\n- [ ] Target\n"
+    );
+  });
+
+  it("moves a root todo to an empty priority end before reviews", async () => {
+    const filePath = await createTempTodoFile(
+      "# P0\n- [ ] Move me\n  - [ ] Child\n\n# P1\n\n# P2\n\n# Reviews\n" +
+        '<!-- todo-review: {"id":"review","startDate":"2026-07-15","endDate":"2026-07-15","content":"Done","prompt":"Review","createdAt":"2026-07-15T09:00:00.000Z"} -->\n'
+    );
+    const [parent] = parseMarkdown(await readFile(filePath, "utf8"));
+    if (!parent) throw new Error("Expected parent todo");
+
+    await moveTodoInFile(filePath, parent.id, "P2");
+
+    const content = await readFile(filePath, "utf8");
+    expect(content.indexOf("- [ ] Move me")).toBeGreaterThan(content.indexOf("# P2"));
+    expect(content.indexOf("- [ ] Move me")).toBeLessThan(content.indexOf("# Reviews"));
+    expect(parseMarkdown(content).map((todo) => todo.priority)).toEqual(["P2", "P2"]);
+  });
+
+  it("rejects moving a child independently or targeting another child", async () => {
+    const filePath = await createTempTodoFile(
+      "# P0\n- [ ] Parent\n  - [ ] Child\n\n# P1\n- [ ] Other\n  - [ ] Other child\n"
+    );
+    const [, child, parent, targetChild] = parseMarkdown(await readFile(filePath, "utf8"));
+    if (!child || !parent || !targetChild) throw new Error("Expected nested todos");
+
+    await expect(moveTodoInFile(filePath, child.id, "P1")).rejects.toThrow(
+      "子待办需要跟随父待办移动"
+    );
+    await expect(moveTodoInFile(filePath, parent.id, "P1", targetChild.id)).rejects.toThrow(
+      "目标位置不支持这次移动"
     );
   });
 });

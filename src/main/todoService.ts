@@ -7,6 +7,7 @@ import {
   type CreateTodoListRequest,
   type DeleteTodoRequest,
   type ExportMarkdownResponse,
+  type MoveTodoRequest,
   type ReorderTodoRequest,
   type SaveMarkdownToLocalRequest,
   type SaveTodoReviewRequest,
@@ -28,6 +29,7 @@ import {
   deriveDefaultName,
   readTodoFile,
   readTodoReviews,
+  moveTodoInFile,
   reorderTodoInFile,
   saveTodoReviewToFile,
   setTodoCompletedInFile,
@@ -111,6 +113,9 @@ export async function addTodo(request: AddTodoRequest): Promise<TodoListDocument
   if (request.recurrence) {
     metadata.recurrence = request.recurrence;
   }
+  if (request.recurrenceSeries) {
+    metadata.recurrenceSeries = request.recurrenceSeries;
+  }
   if (request.recurrenceKey) {
     metadata.recurrenceKey = request.recurrenceKey;
   }
@@ -151,7 +156,8 @@ export async function updateTodo(request: UpdateTodoRequest): Promise<TodoListDo
     request.text,
     request.dueDate,
     request.recurrence,
-    request.reminder
+    request.reminder,
+    request.recurrenceSeries
   );
   const updatedSummary = await touchSummary(summary);
   return readDocument(updatedSummary, todos);
@@ -167,6 +173,18 @@ export async function deleteTodo(request: DeleteTodoRequest): Promise<TodoListDo
 export async function reorderTodo(request: ReorderTodoRequest): Promise<TodoListDocument> {
   const summary = await requireList(request.listId);
   const todos = await reorderTodoInFile(summary.filePath, request.todoId, request.targetTodoId);
+  const updatedSummary = await touchSummary(summary);
+  return readDocument(updatedSummary, todos);
+}
+
+export async function moveTodo(request: MoveTodoRequest): Promise<TodoListDocument> {
+  const summary = await requireList(request.listId);
+  const todos = await moveTodoInFile(
+    summary.filePath,
+    request.todoId,
+    request.targetPriority,
+    request.targetTodoId
+  );
   const updatedSummary = await touchSummary(summary);
   return readDocument(updatedSummary, todos);
 }

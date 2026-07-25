@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applySyncOperations } from "../../shared/syncModel";
 import {
+  APP_VERSION,
   type SyncOperation,
   type SyncOperationRequest,
   type SyncServerConfig,
-  type SyncServerSnapshot
+  type SyncServerSnapshot,
+  type WriteLocalMirrorFileRequest
 } from "../../shared/todoTypes";
-import { RemoteTodoApi } from "./remoteTodoApi";
+import {
+  createLocalMirrorEnvelope,
+  parseLocalMirrorEnvelope,
+  type LocalMirrorStorage
+} from "./localMirror";
+import { calculateReconnectDelay, RemoteTodoApi } from "./remoteTodoApi";
 
 const storageKey = "markdown-todolist.remote-state.v1";
 const config: SyncServerConfig = {
@@ -20,10 +27,18 @@ type PendingRequest = {
 };
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe("RemoteTodoApi", () => {
+  it("uses capped reconnect backoff with bounded jitter", () => {
+    expect(calculateReconnectDelay(0, 0)).toBe(800);
+    expect(calculateReconnectDelay(0, 1)).toBe(1200);
+    expect(calculateReconnectDelay(5, 0.5)).toBe(30_000);
+    expect(calculateReconnectDelay(50, 1)).toBe(30_000);
+  });
+
   it("reports protocol diagnostics after a successful manual retry", async () => {
     const localStorage = createLocalStorage({
       [storageKey]: JSON.stringify({
@@ -47,9 +62,9 @@ describe("RemoteTodoApi", () => {
     expect(api.getSyncStatus()).toEqual(
       expect.objectContaining({
         connected: true,
-        clientVersion: "0.5.1",
-        serverVersion: "0.5.0",
-        protocolVersion: 4,
+        clientVersion: APP_VERSION,
+        serverVersion: "0.7.0",
+        protocolVersion: 6,
         lastSyncedAt: expect.any(String)
       })
     );
@@ -77,6 +92,9 @@ describe("RemoteTodoApi", () => {
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/api/backups")) return createJsonResponse([summary]);
+      if (url.endsWith("/api/backup-policy")) {
+        return createJsonResponse({ daily: 14, preWrite: 10, preRestore: 3, total: 27 });
+      }
       if (url.endsWith("/api/backups/backup-1/restore")) {
         expect(init?.method).toBe("POST");
         return createJsonResponse({
@@ -96,6 +114,12 @@ describe("RemoteTodoApi", () => {
 
     const api = new RemoteTodoApi(config, { autoStart: false });
     await expect(api.listBackups()).resolves.toEqual([summary]);
+    await expect(api.getBackupPolicy()).resolves.toEqual({
+      daily: 14,
+      preWrite: 10,
+      preRestore: 3,
+      total: 27
+    });
     await expect(api.downloadBackup("backup-1")).resolves.toEqual(
       expect.objectContaining({ id: "backup-1", formatVersion: 1 })
     );
@@ -105,6 +129,46 @@ describe("RemoteTodoApi", () => {
     await expect(api.readTodoList("list-1")).resolves.toEqual(
       expect.objectContaining({ todos: [expect.objectContaining({ id: "restored" })] })
     );
+  });
+
+  it("falls back when an old server has no backup policy endpoint", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot([], 0),
+        pendingOperations: [],
+        capabilities: createCapabilities()
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse(
+        { message: "Not found", code: "NOT_FOUND" },
+        { ok: false, status: 404 }
+      )
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(api.getBackupPolicy()).resolves.toBeNull();
+  });
+
+  it("ignores a malformed backup policy response", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot([], 0),
+        pendingOperations: [],
+        capabilities: createCapabilities()
+      })
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", vi.fn(async () => createJsonResponse({ daily: 14, preWrite: 0 })));
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(api.getBackupPolicy()).resolves.toBeNull();
   });
 
   it("loads server capabilities before listing backups when support is unknown", async () => {
@@ -333,6 +397,103 @@ describe("RemoteTodoApi", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects multi-weekday edits against a protocol 5 server", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["todo-1"], 1),
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse({
+        ...createCapabilities(),
+        protocolVersion: 5,
+        features: {
+          ...createCapabilities().features,
+          multiWeekdayRecurrence: false
+        }
+      })
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(
+      api.updateTodo({
+        listId: "list-1",
+        todoId: "todo-1",
+        text: "Submit report",
+        dueDate: "2026-07-17",
+        recurrence: {
+          unit: "week",
+          interval: 1,
+          weekdays: [3, 5],
+          timeZone: "Asia/Shanghai"
+        },
+        recurrenceSeries: {
+          id: "series-report",
+          anchorDate: "2026-07-15",
+          occurrenceDate: "2026-07-17"
+        }
+      })
+    ).rejects.toThrow("不支持多星期重复");
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves multi-weekday series through a protocol 6 server", async () => {
+    const initialSnapshot = createSnapshot(["todo-1"], 1);
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: initialSnapshot,
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/api/capabilities")) {
+        return createJsonResponse(createCapabilities());
+      }
+      const operations = readOperations({ init: init ?? {}, resolve: () => undefined });
+      return createJsonResponse({
+        acceptedOperationIds: operations.map((operation) => operation.id),
+        snapshot: applySyncOperations(initialSnapshot, operations)
+      });
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    const document = await api.updateTodo({
+      listId: "list-1",
+      todoId: "todo-1",
+      text: "Submit report",
+      dueDate: "2026-07-17",
+      recurrence: {
+        unit: "week",
+        interval: 1,
+        weekdays: [3, 5],
+        timeZone: "Asia/Shanghai"
+      },
+      recurrenceSeries: {
+        id: "series-report",
+        anchorDate: "2026-07-15",
+        occurrenceDate: "2026-07-17"
+      }
+    });
+
+    expect(document.todos[0]?.recurrence?.weekdays).toEqual([3, 5]);
+    expect(document.todos[0]?.recurrenceSeries).toEqual({
+      id: "series-report",
+      anchorDate: "2026-07-15",
+      occurrenceDate: "2026-07-17"
+    });
+    expect(document.todos.some((todo) => todo.dueDate === "2026-07-22")).toBe(true);
+  });
+
   it("rejects reminder edits before mutation when the server is incompatible", async () => {
     const localStorage = createLocalStorage({
       [storageKey]: JSON.stringify({
@@ -448,6 +609,177 @@ describe("RemoteTodoApi", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("negotiates cross-priority moves and preserves the whole family", async () => {
+    const initialSnapshot = createSnapshot(["parent", "target"], 1);
+    const list = initialSnapshot.lists[0]!;
+    list.todos[0]!.priority = "P1";
+    list.todos[1]!.priority = "P2";
+    list.todos.splice(1, 0, {
+      id: "child",
+      parentId: "parent",
+      priority: "P1",
+      text: "Child",
+      completed: false
+    });
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: initialSnapshot,
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/api/capabilities")) {
+        return createJsonResponse(createCapabilities());
+      }
+      const operations = readOperations({ init: init ?? {}, resolve: () => undefined });
+      return createJsonResponse({
+        acceptedOperationIds: operations.map((operation) => operation.id),
+        snapshot: applySyncOperations(initialSnapshot, operations)
+      });
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    const document = await api.moveTodo({
+      listId: "list-1",
+      todoId: "parent",
+      targetPriority: "P2",
+      targetTodoId: "target"
+    });
+
+    expect(document.todos.map((todo) => [todo.id, todo.priority])).toEqual([
+      ["parent", "P2"],
+      ["child", "P2"],
+      ["target", "P2"]
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects cross-priority moves before queueing on protocol 4", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["todo-1"], 1),
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse({
+        protocolVersion: 4,
+        serverVersion: "0.5.1",
+        features: {
+          nestedTodos: true,
+          backups: true,
+          recurringTodos: true,
+          dueDateReminders: true,
+          crossPriorityMoves: true
+        }
+      })
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(
+      api.moveTodo({ listId: "list-1", todoId: "todo-1", targetPriority: "P2" })
+    ).rejects.toThrow("不支持跨优先级移动");
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("queues a family move offline after protocol 5 support was cached", async () => {
+    const initialSnapshot = createSnapshot(["parent", "target"], 1);
+    const list = initialSnapshot.lists[0]!;
+    list.todos[0]!.priority = "P1";
+    list.todos[1]!.priority = "P2";
+    list.todos.splice(1, 0, {
+      id: "child",
+      parentId: "parent",
+      priority: "P1",
+      text: "Child",
+      completed: false
+    });
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: initialSnapshot,
+        pendingOperations: [],
+        capabilities: createCapabilities()
+      })
+    });
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError("Network unavailable");
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    const document = await api.moveTodo({
+      listId: "list-1",
+      todoId: "parent",
+      targetPriority: "P2",
+      targetTodoId: "target"
+    });
+
+    expect(document.todos.map((todo) => [todo.id, todo.priority])).toEqual([
+      ["parent", "P2"],
+      ["child", "P2"],
+      ["target", "P2"]
+    ]);
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a move response that leaves a descendant behind", async () => {
+    const initialSnapshot = createSnapshot(["parent", "target"], 1);
+    const list = initialSnapshot.lists[0]!;
+    list.todos[0]!.priority = "P1";
+    list.todos[1]!.priority = "P2";
+    list.todos.splice(1, 0, {
+      id: "child",
+      parentId: "parent",
+      priority: "P1",
+      text: "Child",
+      completed: false
+    });
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: initialSnapshot,
+        pendingOperations: []
+      })
+    });
+    const partialSnapshot = structuredClone(initialSnapshot);
+    partialSnapshot.version = 2;
+    partialSnapshot.lists[0]!.version = 2;
+    partialSnapshot.lists[0]!.todos[0]!.priority = "P2";
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/api/capabilities")) {
+        return createJsonResponse(createCapabilities());
+      }
+      const operations = readOperations({ init: init ?? {}, resolve: () => undefined });
+      return createJsonResponse({
+        acceptedOperationIds: operations.map((operation) => operation.id),
+        snapshot: partialSnapshot
+      });
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(
+      api.moveTodo({ listId: "list-1", todoId: "parent", targetPriority: "P2" })
+    ).rejects.toThrow("不支持跨优先级移动");
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("queues a child optimistically when the server is offline", async () => {
     const localStorage = createLocalStorage({
       [storageKey]: JSON.stringify({
@@ -549,6 +881,421 @@ describe("RemoteTodoApi", () => {
 
     expect(api.getSyncStatus().pendingOperations).toBe(0);
   });
+
+  it("returns a plain root add after durable local queueing", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot([], 1),
+        pendingOperations: []
+      })
+    });
+    const requests: PendingRequest[] = [];
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((resolve) => requests.push({ init: init ?? {}, resolve }))
+      )
+    );
+    const api = new RemoteTodoApi(config, { autoStart: false });
+
+    const document = await api.addTodo({
+      listId: "list-1",
+      priority: "P0",
+      text: "Queued immediately"
+    });
+
+    expect(document.todos).toEqual([
+      expect.objectContaining({ text: "Queued immediately" })
+    ]);
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+    expect(requests).toHaveLength(1);
+
+    const operations = readOperations(requests[0]!);
+    requests[0]!.resolve(
+      createJsonResponse({
+        acceptedOperationIds: [operations[0]!.id],
+        snapshot: applySyncOperations(createSnapshot([], 1), operations)
+      })
+    );
+    await settlePromises();
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+  });
+
+  it("reconnects after a socket close and recovers the remote snapshot", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const lifecycle = installLifecycleEnvironment(createLocalStorage({}));
+    const fetchMock = vi.fn(async (input: string | URL | Request) =>
+      String(input).endsWith("/api/capabilities")
+        ? createJsonResponse(createCapabilities())
+        : createJsonResponse(createSnapshot(["todo-1"], 2))
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config);
+    await flushMicrotasks();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    FakeWebSocket.instances[0]!.open();
+    await flushMicrotasks();
+
+    FakeWebSocket.instances[0]!.serverClose();
+    expect(api.getSyncStatus().connected).toBe(false);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    FakeWebSocket.instances[1]!.open();
+    await flushMicrotasks();
+    expect(api.getSyncStatus().connected).toBe(true);
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(lifecycle.windowTarget.listenerCount("online")).toBe(1);
+    api.dispose();
+  });
+
+  it("stays offline without reconnecting until the browser is online", async () => {
+    vi.useFakeTimers();
+    const lifecycle = installLifecycleEnvironment(createLocalStorage({}));
+    vi.stubGlobal("fetch", createRecoveryFetch());
+    const api = new RemoteTodoApi(config);
+    await flushMicrotasks();
+
+    lifecycle.navigatorState.onLine = false;
+    lifecycle.windowTarget.emit("offline");
+    expect(api.getSyncStatus().connected).toBe(false);
+    expect(FakeWebSocket.instances[0]!.closeCount).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    lifecycle.navigatorState.onLine = true;
+    lifecycle.windowTarget.emit("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    api.dispose();
+  });
+
+  it("reconnects immediately when the app becomes visible again", async () => {
+    vi.useFakeTimers();
+    const lifecycle = installLifecycleEnvironment(createLocalStorage({}));
+    vi.stubGlobal("fetch", createRecoveryFetch());
+    const api = new RemoteTodoApi(config);
+    await flushMicrotasks();
+
+    lifecycle.setVisibility("hidden");
+    lifecycle.documentTarget.emit("visibilitychange");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    lifecycle.setVisibility("visible");
+    lifecycle.documentTarget.emit("visibilitychange");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(FakeWebSocket.instances[0]!.closeCount).toBe(1);
+    api.dispose();
+  });
+
+  it("disposes lifecycle listeners, reconnect timers, and active requests", async () => {
+    vi.useFakeTimers();
+    const lifecycle = installLifecycleEnvironment(createLocalStorage({}));
+    let abortedRequests = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            abortedRequests += 1;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        })
+      )
+    );
+    const api = new RemoteTodoApi(config);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    api.dispose();
+    await flushMicrotasks();
+    expect(abortedRequests).toBe(1);
+    expect(lifecycle.windowTarget.listenerCount("online")).toBe(0);
+    expect(lifecycle.documentTarget.listenerCount("visibilitychange")).toBe(0);
+
+    lifecycle.windowTarget.emit("online");
+    lifecycle.documentTarget.emit("visibilitychange");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await expect(api.retrySync()).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("lets recovery await an active flush without sending an operation twice", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["todo-1"], 1),
+        pendingOperations: [],
+        capabilities: createCapabilities()
+      })
+    });
+    const operationRequests: PendingRequest[] = [];
+    const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/capabilities")) {
+        return Promise.resolve(createJsonResponse(createCapabilities()));
+      }
+      if (url.endsWith("/api/snapshot")) {
+        return Promise.resolve(createJsonResponse(createSnapshot(["todo-1"], 1)));
+      }
+      return new Promise<Response>((resolve) => {
+        operationRequests.push({ init: init ?? {}, resolve });
+      });
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+    const api = new RemoteTodoApi(config, { autoStart: false });
+
+    const deletion = api.deleteTodo({ listId: "list-1", todoId: "todo-1" });
+    const recovery = api.retrySync();
+    await flushMicrotasks();
+
+    expect(operationRequests).toHaveLength(1);
+    await expect(api.readTodoList("list-1")).resolves.toEqual(
+      expect.objectContaining({ todos: [] })
+    );
+    const operations = readOperations(operationRequests[0]!);
+    operationRequests[0]!.resolve(
+      createJsonResponse({
+        acceptedOperationIds: [operations[0]!.id],
+        snapshot: createSnapshot([], 2)
+      })
+    );
+
+    await Promise.all([deletion, recovery]);
+    expect(operationRequests).toHaveLength(1);
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+  });
+
+  it("keeps pending operations when a response acknowledges an unknown ID", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["todo-1"], 1),
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse({
+        acceptedOperationIds: ["op-not-in-request"],
+        snapshot: createSnapshot([], 2)
+      })
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+    const api = new RemoteTodoApi(config, { autoStart: false });
+
+    await expect(
+      api.deleteTodo({ listId: "list-1", todoId: "todo-1" })
+    ).resolves.toEqual(expect.objectContaining({ todos: [] }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+  });
+
+  it("times out a blocked manual retry and keeps a reconnecting state", async () => {
+    vi.useFakeTimers();
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot([], 0),
+        pendingOperations: []
+      })
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("navigator", { onLine: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Timed out", "AbortError"));
+          });
+        })
+      )
+    );
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    const retry = expect(api.retrySync()).rejects.toMatchObject({ name: "AbortError" });
+
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    await retry;
+    expect(api.getSyncStatus()).toEqual(
+      expect.objectContaining({
+        connected: false,
+        message: "连接中断，正在自动重连"
+      })
+    );
+    api.dispose();
+  });
+
+  it("restores a newer latest mirror when browser storage is missing", async () => {
+    const localStorage = createLocalStorage({});
+    const envelope = await createLocalMirrorEnvelope(createSnapshot(["mirror-todo"], 5), []);
+    const mirrorStorage = createMirrorStorage({ latest: JSON.stringify(envelope) });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+
+    const api = new RemoteTodoApi(config, { autoStart: false, mirrorStorage });
+    await api.waitForLocalMirrorIdle();
+
+    await expect(api.readTodoList("list-1")).resolves.toEqual(
+      expect.objectContaining({ todos: [expect.objectContaining({ id: "mirror-todo" })] })
+    );
+    expect(api.getSyncStatus()).toEqual(
+      expect.objectContaining({
+        localMirrorSource: "latest",
+        localMirrorLocation: "test://mirror",
+        pendingOperations: 0
+      })
+    );
+    expect(mirrorStorage.writes).toHaveLength(0);
+  });
+
+  it("keeps a newer browser snapshot and refreshes an older mirror", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["browser-todo"], 6),
+        pendingOperations: []
+      })
+    });
+    const mirrorStorage = createMirrorStorage({
+      latest: JSON.stringify(
+        await createLocalMirrorEnvelope(createSnapshot(["older-mirror-todo"], 5), [])
+      )
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+
+    const api = new RemoteTodoApi(config, { autoStart: false, mirrorStorage });
+    await api.waitForLocalMirrorIdle();
+
+    await expect(api.readTodoList("list-1")).resolves.toEqual(
+      expect.objectContaining({ todos: [expect.objectContaining({ id: "browser-todo" })] })
+    );
+    expect(mirrorStorage.writes).toHaveLength(1);
+    const refreshed = await parseLocalMirrorEnvelope(mirrorStorage.writes[0]!.content);
+    expect(refreshed.snapshot.version).toBe(6);
+  });
+
+  it("restores pending operations from previous and repairs latest", async () => {
+    const localStorage = createLocalStorage({});
+    const pendingOperation: SyncOperation = {
+      id: "op-mirror-1",
+      type: "addTodo",
+      createdAt: "2026-07-21T00:00:00.000Z",
+      payload: {
+        listId: "list-1",
+        todoId: "pending-todo",
+        priority: "P0",
+        text: "Pending task",
+        createdAt: "2026-07-21T00:00:00.000Z"
+      }
+    };
+    const previous = JSON.stringify(
+      await createLocalMirrorEnvelope(createSnapshot(["pending-todo"], 4), [pendingOperation])
+    );
+    const mirrorStorage = createMirrorStorage({ latest: "{broken", previous });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+
+    const api = new RemoteTodoApi(config, { autoStart: false, mirrorStorage });
+    await api.waitForLocalMirrorIdle();
+
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+    expect(mirrorStorage.writes).toHaveLength(1);
+    expect(mirrorStorage.writes[0]!.previousContent).toBe(previous);
+    const repaired = await parseLocalMirrorEnvelope(mirrorStorage.writes[0]!.content);
+    expect(repaired.pendingOperations).toEqual([pendingOperation]);
+  });
+
+  it("restores a strict pending-operation superset for the same snapshot", async () => {
+    const snapshot = createSnapshot(["pending-todo"], 4);
+    const pendingOperation: SyncOperation = {
+      id: "op-mirror-1",
+      type: "addTodo",
+      createdAt: "2026-07-21T00:00:00.000Z",
+      payload: {
+        listId: "list-1",
+        todoId: "pending-todo",
+        priority: "P0",
+        text: "Pending task",
+        createdAt: "2026-07-21T00:00:00.000Z"
+      }
+    };
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot,
+        pendingOperations: []
+      })
+    });
+    const mirrorStorage = createMirrorStorage({
+      latest: JSON.stringify(await createLocalMirrorEnvelope(snapshot, [pendingOperation]))
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+
+    const api = new RemoteTodoApi(config, { autoStart: false, mirrorStorage });
+    await api.waitForLocalMirrorIdle();
+
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+    expect(mirrorStorage.writes).toHaveLength(0);
+  });
+
+  it("reports mirror write failures without blocking local state", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["local-todo"], 2),
+        pendingOperations: []
+      })
+    });
+    const mirrorStorage = createMirrorStorage({ writeError: new Error("Disk unavailable") });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+
+    const api = new RemoteTodoApi(config, { autoStart: false, mirrorStorage });
+    await expect(api.waitForLocalMirrorIdle()).resolves.toBeUndefined();
+
+    await expect(api.readTodoList("list-1")).resolves.toEqual(
+      expect.objectContaining({ todos: [expect.objectContaining({ id: "local-todo" })] })
+    );
+    expect(api.getSyncStatus().localMirrorError).toBe("Disk unavailable");
+  });
+
+  it("stops the daily mirror refresh after disposal", async () => {
+    vi.useFakeTimers();
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["local-todo"], 2),
+        pendingOperations: []
+      })
+    });
+    const mirrorStorage = createMirrorStorage({});
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+
+    const api = new RemoteTodoApi(config, { autoStart: false, mirrorStorage });
+    await api.waitForLocalMirrorIdle();
+    expect(mirrorStorage.writes).toHaveLength(1);
+
+    api.dispose();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+
+    expect(mirrorStorage.writes).toHaveLength(1);
+  });
 });
 
 function createLocalStorage(initialValues: Record<string, string>): Pick<
@@ -562,6 +1309,27 @@ function createLocalStorage(initialValues: Record<string, string>): Pick<
     removeItem: (key: string) => values.delete(key),
     setItem: (key: string, value: string) => {
       values.set(key, value);
+    }
+  };
+}
+
+function createMirrorStorage(options: {
+  latest?: string;
+  previous?: string;
+  writeError?: Error;
+}): LocalMirrorStorage & { writes: WriteLocalMirrorFileRequest[] } {
+  const writes: WriteLocalMirrorFileRequest[] = [];
+  return {
+    writes,
+    readFiles: async () => ({
+      latest: options.latest ?? null,
+      previous: options.previous ?? null,
+      location: "test://mirror"
+    }),
+    writeFile: async (request) => {
+      writes.push(request);
+      if (options.writeError) throw options.writeError;
+      return { location: "test://mirror" };
     }
   };
 }
@@ -608,13 +1376,15 @@ function createSnapshot(todoIds: string[], version: number): SyncServerSnapshot 
 
 function createCapabilities() {
   return {
-    protocolVersion: 4,
-    serverVersion: "0.5.0",
+    protocolVersion: 6,
+    serverVersion: "0.7.0",
     features: {
       nestedTodos: true,
       backups: true,
       recurringTodos: true,
-      dueDateReminders: true
+      multiWeekdayRecurrence: true,
+      dueDateReminders: true,
+      crossPriorityMoves: true
     }
   };
 }
@@ -623,4 +1393,106 @@ async function settlePromises(): Promise<void> {
   await new Promise((resolve) => {
     setTimeout(resolve, 0);
   });
+}
+
+type TestListener = EventListenerOrEventListenerObject;
+
+class TestEventTarget {
+  private listeners = new Map<string, Set<TestListener>>();
+
+  addEventListener(type: string, listener: TestListener): void {
+    const listeners = this.listeners.get(type) ?? new Set<TestListener>();
+    listeners.add(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  removeEventListener(type: string, listener: TestListener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  emit(type: string, event: Record<string, unknown> = {}): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      const value = { type, ...event } as unknown as Event;
+      if (typeof listener === "function") listener(value);
+      else listener.handleEvent(value);
+    }
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+}
+
+class FakeWebSocket extends TestEventTarget {
+  static instances: FakeWebSocket[] = [];
+  closeCount = 0;
+  private closed = false;
+
+  constructor(readonly url: string) {
+    super();
+    FakeWebSocket.instances.push(this);
+  }
+
+  open(): void {
+    if (!this.closed) this.emit("open");
+  }
+
+  close(): void {
+    this.finishClose();
+  }
+
+  serverClose(): void {
+    this.finishClose();
+  }
+
+  private finishClose(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeCount += 1;
+    this.emit("close");
+  }
+}
+
+function installLifecycleEnvironment(localStorage: Pick<Storage, "getItem" | "setItem">) {
+  FakeWebSocket.instances = [];
+  const windowTarget = new TestEventTarget();
+  const documentTarget = new TestEventTarget();
+  const navigatorState = { onLine: true };
+  let visibilityState: DocumentVisibilityState = "visible";
+  vi.stubGlobal("window", {
+    localStorage,
+    clearTimeout,
+    setTimeout,
+    addEventListener: windowTarget.addEventListener.bind(windowTarget),
+    removeEventListener: windowTarget.removeEventListener.bind(windowTarget)
+  });
+  vi.stubGlobal("document", {
+    get visibilityState() {
+      return visibilityState;
+    },
+    addEventListener: documentTarget.addEventListener.bind(documentTarget),
+    removeEventListener: documentTarget.removeEventListener.bind(documentTarget)
+  });
+  vi.stubGlobal("navigator", navigatorState);
+  vi.stubGlobal("WebSocket", FakeWebSocket);
+  return {
+    documentTarget,
+    navigatorState,
+    setVisibility: (value: DocumentVisibilityState) => {
+      visibilityState = value;
+    },
+    windowTarget
+  };
+}
+
+function createRecoveryFetch() {
+  return vi.fn(async (input: string | URL | Request) =>
+    String(input).endsWith("/api/capabilities")
+      ? createJsonResponse(createCapabilities())
+      : createJsonResponse(createSnapshot([], 0))
+  );
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
 }

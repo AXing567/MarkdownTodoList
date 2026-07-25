@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Weekday } from "@capacitor/local-notifications";
 import type { TodoListDocument } from "../../shared/todoTypes";
 import {
   createTodoReminderNotificationId,
@@ -124,6 +125,130 @@ describe("reminderScheduler", () => {
     expect(driver.scheduled).toHaveLength(2);
     expect(driver.scheduled[1]?.at.getDate()).toBe(20);
   });
+
+  it("schedules independent weekly series reminders once", async () => {
+    const storage = createStorage();
+    const driver = createDriver();
+    const document = createSeriesDocument();
+    const now = new Date(2026, 6, 16, 8, 0);
+
+    await reconcileTodoListReminders(document, { driver, storage, now });
+    await reconcileTodoListReminders(document, { driver, storage, now });
+
+    expect(driver.scheduled).toHaveLength(2);
+    expect(driver.scheduled.map((notification) => notification.repeat)).toEqual([
+      { weekday: Weekday.Wednesday, hour: 9, minute: 0 },
+      { weekday: Weekday.Friday, hour: 9, minute: 0 }
+    ]);
+  });
+
+  it("does not point a repeating reminder at another weekday or completed item", async () => {
+    const storage = createStorage();
+    const driver = createDriver();
+    const document = createSeriesDocument();
+    const friday = document.todos.find((todo) => todo.id === "friday");
+    if (!friday) throw new Error("Expected Friday occurrence");
+
+    await reconcileTodoListReminders(document, {
+      driver,
+      storage,
+      now: new Date(2026, 6, 16, 8, 0)
+    });
+    friday.completed = true;
+    friday.completedAt = "2026-07-17T09:00:00+08:00";
+
+    await reconcileTodoListReminders(document, {
+      driver,
+      storage,
+      now: new Date(2026, 6, 16, 8, 0)
+    });
+
+    expect(driver.scheduled.filter((notification) => notification.repeat)).toHaveLength(2);
+    expect(driver.cancelled).toContain(
+      createTodoReminderNotificationId("list:series:series-report:5")
+    );
+  });
+
+  it("uses one-off reminders for an exception and removes them when repeating resumes", async () => {
+    const storage = createStorage();
+    const driver = createDriver();
+    const document = createSeriesDocument();
+    const beforeException = new Date(2026, 6, 16, 8, 0);
+
+    await reconcileTodoListReminders(document, {
+      driver,
+      storage,
+      now: beforeException
+    });
+
+    for (const todo of document.todos) {
+      if (todo.recurrence) todo.recurrence.skippedDates = ["2026-07-17"];
+    }
+    const friday = document.todos.find((todo) => todo.id === "friday");
+    if (!friday?.recurrenceSeries) throw new Error("Expected Friday occurrence");
+    friday.dueDate = "2026-07-24";
+    friday.recurrenceSeries.occurrenceDate = "2026-07-24";
+    friday.recurrenceKey = "series-report:2026-07-24";
+
+    await reconcileTodoListReminders(document, {
+      driver,
+      storage,
+      now: beforeException
+    });
+    await reconcileTodoListReminders(document, {
+      driver,
+      storage,
+      now: beforeException
+    });
+
+    expect(driver.cancelled).toContain(
+      createTodoReminderNotificationId("list:series:series-report:5")
+    );
+    expect(driver.scheduled.find((notification) => !notification.repeat)?.todoId).toBe("friday");
+
+    await reconcileTodoListReminders(document, {
+      driver,
+      storage,
+      now: new Date(2026, 6, 18, 8, 0)
+    });
+
+    expect(driver.scheduled.filter((notification) => notification.repeat)).toHaveLength(3);
+    expect(driver.cancelled).toContain(createTodoReminderNotificationId("list:friday"));
+  });
+
+  it("merges skipped dates across a series and ignores stale skipped occurrences", async () => {
+    const storage = createStorage();
+    const driver = createDriver();
+    const document = createSeriesDocument();
+    const wednesday = document.todos.find((todo) => todo.id === "wednesday");
+    const staleFriday = document.todos.find((todo) => todo.id === "friday");
+    if (!wednesday?.recurrence) throw new Error("Expected Wednesday occurrence");
+    if (!staleFriday) throw new Error("Expected Friday occurrence");
+    wednesday.recurrence.skippedDates = ["2026-07-17"];
+    document.todos.push({
+      ...staleFriday,
+      id: "friday-next",
+      dueDate: "2026-07-24",
+      recurrenceSeries: {
+        id: "series-report",
+        anchorDate: "2026-07-15",
+        occurrenceDate: "2026-07-24"
+      },
+      recurrenceKey: "series-report:2026-07-24"
+    });
+
+    await reconcileTodoListReminders(document, {
+      driver,
+      storage,
+      now: new Date(2026, 6, 16, 8, 0)
+    });
+
+    expect(driver.scheduled.filter((notification) => notification.repeat)).toHaveLength(1);
+    expect(driver.scheduled.find((notification) => !notification.repeat)?.todoId).toBe(
+      "friday-next"
+    );
+    expect(driver.scheduled.some((notification) => notification.todoId === "friday")).toBe(false);
+  });
 });
 
 type FakeDriver = TodoReminderDriver & {
@@ -177,6 +302,54 @@ function createDocument(overrides: { dueDate?: string } = {}): TodoListDocument 
         completed: false,
         dueDate: overrides.dueDate ?? "2026-07-20",
         reminder: { offsetDays: 1, time: "09:00" }
+      }
+    ]
+  };
+}
+
+function createSeriesDocument(): TodoListDocument {
+  const recurrence = {
+    unit: "week" as const,
+    interval: 1,
+    weekdays: [3, 5] as const,
+    timeZone: "Asia/Shanghai"
+  };
+  return {
+    id: "list",
+    name: "Work",
+    filePath: "remote://list",
+    storage: "remote",
+    updatedAt: "2026-07-16T00:00:00.000Z",
+    todos: [
+      {
+        id: "wednesday",
+        priority: "P1",
+        text: "Submit report",
+        completed: false,
+        dueDate: "2026-07-15",
+        recurrence: { ...recurrence, weekdays: [...recurrence.weekdays] },
+        recurrenceSeries: {
+          id: "series-report",
+          anchorDate: "2026-07-15",
+          occurrenceDate: "2026-07-15"
+        },
+        recurrenceKey: "series-report:2026-07-15",
+        reminder: { offsetDays: 0, time: "09:00" }
+      },
+      {
+        id: "friday",
+        priority: "P1",
+        text: "Submit report",
+        completed: false,
+        dueDate: "2026-07-17",
+        recurrence: { ...recurrence, weekdays: [...recurrence.weekdays] },
+        recurrenceSeries: {
+          id: "series-report",
+          anchorDate: "2026-07-15",
+          occurrenceDate: "2026-07-17"
+        },
+        recurrenceKey: "series-report:2026-07-17",
+        reminder: { offsetDays: 0, time: "09:00" }
       }
     ]
   };

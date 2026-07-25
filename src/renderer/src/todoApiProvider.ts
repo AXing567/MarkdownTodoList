@@ -7,6 +7,7 @@ import {
   RemoteTodoApi,
   writeRemoteConfig
 } from "./remoteTodoApi";
+import { createLocalMirrorStorage } from "./localMirrorStorage";
 
 let remoteApi: RemoteTodoApi | null = null;
 
@@ -27,7 +28,7 @@ export function createTodoApi(config: SyncServerConfig | null): TodoApi | null {
   remoteApi = null;
 
   if (config) {
-    remoteApi = new RemoteTodoApi(config);
+    remoteApi = new RemoteTodoApi(config, { mirrorStorage: createLocalMirrorStorage() });
     return remoteApi;
   }
 

@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
+import type { Weekday } from "@capacitor/local-notifications";
 import {
   calculateTodoReminderAt,
   createTodoReminderSignature
@@ -9,6 +10,8 @@ import type { TodoListDocument } from "../../shared/todoTypes";
 type ReminderRegistryEntry = {
   notificationId: number;
   signature: string;
+  todoId?: string;
+  seriesId?: string;
 };
 
 type ReminderRegistry = Record<string, ReminderRegistryEntry>;
@@ -21,6 +24,11 @@ export type TodoReminderNotification = {
   listId: string;
   todoId: string;
   catchUp: boolean;
+  repeat?: {
+    weekday: Weekday;
+    hour: number;
+    minute: number;
+  };
 };
 
 export type TodoReminderDriver = {
@@ -136,7 +144,8 @@ async function reconcileTodoListRemindersInternal(
 
   for (const [key, entry] of Object.entries(registry)) {
     if (!key.startsWith(listPrefix)) continue;
-    const todoId = key.slice(listPrefix.length);
+    if (entry.seriesId) continue;
+    const todoId = entry.todoId ?? key.slice(listPrefix.length);
     const todo = document.todos.find((item) => item.id === todoId);
     if (
       !currentTodoIds.has(todoId) ||
@@ -150,11 +159,149 @@ async function reconcileTodoListRemindersInternal(
     }
   }
 
+  const seriesGroups = new Map<string, TodoListDocument["todos"]>();
+  for (const todo of document.todos) {
+    const seriesId = todo.recurrenceSeries?.id;
+    if (
+      !seriesId ||
+      todo.recurrence?.unit !== "week" ||
+      todo.recurrence.interval !== 1 ||
+      !todo.recurrence.weekdays?.length ||
+      !todo.reminder
+    ) {
+      continue;
+    }
+    const group = seriesGroups.get(seriesId) ?? [];
+    group.push(todo);
+    seriesGroups.set(seriesId, group);
+  }
+  const skippedSeriesDates = new Map(
+    [...seriesGroups].map(([seriesId, group]) => [
+      seriesId,
+      new Set(group.flatMap((todo) => todo.recurrence?.skippedDates ?? []))
+    ])
+  );
+
+  const desiredSeriesKeys = new Set<string>();
+  const repeatingSeriesWeekdays = new Set<string>();
+  const today = formatLocalDate(now);
+  for (const [seriesId, group] of seriesGroups) {
+    const source = [...group].sort((left, right) =>
+      (left.recurrenceSeries?.occurrenceDate ?? "").localeCompare(
+        right.recurrenceSeries?.occurrenceDate ?? ""
+      )
+    ).at(-1);
+    if (!source?.recurrence?.weekdays || !source.reminder) continue;
+    const seriesSkippedDates = skippedSeriesDates.get(seriesId) ?? new Set<string>();
+    const hour = Number(source.reminder.time.slice(0, 2));
+    const minute = Number(source.reminder.time.slice(3, 5));
+    if (!Number.isInteger(hour) || !Number.isInteger(minute)) continue;
+
+    for (const dueWeekday of source.recurrence.weekdays) {
+      const hasUpcomingException = [...seriesSkippedDates].some(
+        (date) => date >= today && getIsoWeekday(date) === dueWeekday
+      );
+      if (hasUpcomingException) continue;
+      const reminderWeekday = shiftIsoWeekday(dueWeekday, -source.reminder.offsetDays);
+      const key = `${listPrefix}series:${seriesId}:${dueWeekday}`;
+      const target =
+        group
+          .filter(
+            (todo) =>
+              !todo.completed && todo.dueDate && !seriesSkippedDates.has(todo.dueDate)
+          )
+          .sort((left, right) => (left.dueDate ?? "").localeCompare(right.dueDate ?? ""))
+          .find((todo) => todo.dueDate && getIsoWeekday(todo.dueDate) === dueWeekday);
+      if (!target) continue;
+      desiredSeriesKeys.add(key);
+      repeatingSeriesWeekdays.add(`${seriesId}:${dueWeekday}`);
+      const signature = [
+        "series",
+        dueWeekday,
+        source.reminder.offsetDays,
+        source.reminder.time,
+        source.recurrence.timeZone ?? "UTC",
+        target.id
+      ].join(":");
+      const notificationId = createTodoReminderNotificationId(key);
+      const existing = registry[key];
+      const notification: TodoReminderNotification = {
+        id: notificationId,
+        title: document.name,
+        body: target.text,
+        at: now,
+        listId: document.id,
+        todoId: target.id,
+        catchUp: false,
+        repeat: {
+          weekday: isoToCapacitorWeekday(reminderWeekday),
+          hour,
+          minute
+        }
+      };
+
+      if (existing?.signature === signature) {
+        if (!pendingIds.has(existing.notificationId)) await driver.schedule(notification);
+        continue;
+      }
+      if (existing && pendingIds.has(existing.notificationId)) {
+        await driver.cancel([existing.notificationId]);
+      }
+      await driver.schedule(notification);
+      registry[key] = {
+        notificationId,
+        signature,
+        todoId: target.id,
+        seriesId
+      };
+    }
+  }
+
+  for (const [key, entry] of Object.entries(registry)) {
+    if (!key.startsWith(listPrefix) || !entry.seriesId || desiredSeriesKeys.has(key)) continue;
+    if (pendingIds.has(entry.notificationId)) await driver.cancel([entry.notificationId]);
+    delete registry[key];
+  }
+
   for (const todo of document.todos) {
     if (todo.completed || !todo.dueDate || !todo.reminder) continue;
+    const todoKey = `${listPrefix}${todo.id}`;
+    const existingTodoNotification = registry[todoKey];
+    if (
+      todo.recurrenceSeries &&
+      skippedSeriesDates.get(todo.recurrenceSeries.id)?.has(todo.dueDate)
+    ) {
+      if (
+        existingTodoNotification &&
+        pendingIds.has(existingTodoNotification.notificationId)
+      ) {
+        await driver.cancel([existingTodoNotification.notificationId]);
+      }
+      delete registry[todoKey];
+      continue;
+    }
+    if (
+      todo.recurrenceSeries &&
+      todo.recurrence?.unit === "week" &&
+      todo.recurrence.interval === 1 &&
+      todo.recurrence.weekdays?.length &&
+      todo.dueDate &&
+      repeatingSeriesWeekdays.has(
+        `${todo.recurrenceSeries.id}:${getIsoWeekday(todo.dueDate)}`
+      )
+    ) {
+      if (
+        existingTodoNotification &&
+        pendingIds.has(existingTodoNotification.notificationId)
+      ) {
+        await driver.cancel([existingTodoNotification.notificationId]);
+      }
+      delete registry[todoKey];
+      continue;
+    }
     const reminderAt = calculateTodoReminderAt(todo.dueDate, todo.reminder);
     if (!reminderAt) continue;
-    const key = `${listPrefix}${todo.id}`;
+    const key = todoKey;
     const signature = createTodoReminderSignature(todo.dueDate, todo.reminder);
     const notificationId = createTodoReminderNotificationId(key);
     const existing = registry[key];
@@ -176,7 +323,7 @@ async function reconcileTodoListRemindersInternal(
     await driver.schedule(
       createNotification(document, todo.id, notificationId, scheduledAt, !isFuture)
     );
-    registry[key] = { notificationId, signature };
+    registry[key] = { notificationId, signature, todoId: todo.id };
   }
 
   writeReminderRegistry(storage, registry);
@@ -275,7 +422,17 @@ const androidReminderDriver: TodoReminderDriver = {
           id: notification.id,
           title: notification.catchUp ? "待办已到期" : notification.title,
           body: notification.body,
-          schedule: { at: notification.at, allowWhileIdle: true },
+          schedule: notification.repeat
+            ? {
+                on: {
+                  weekday: notification.repeat.weekday,
+                  hour: notification.repeat.hour,
+                  minute: notification.repeat.minute,
+                  second: 0
+                },
+                allowWhileIdle: true
+              }
+            : { at: notification.at, allowWhileIdle: true },
           channelId: reminderChannelId,
           autoCancel: true,
           extra: { listId: notification.listId, todoId: notification.todoId }
@@ -322,7 +479,12 @@ function readReminderRegistry(storage: ReminderStorage): ReminderRegistry {
     const registry: ReminderRegistry = {};
     for (const [key, entry] of Object.entries(value)) {
       if (!entry || typeof entry !== "object") continue;
-      const candidate = entry as { notificationId?: unknown; signature?: unknown };
+      const candidate = entry as {
+        notificationId?: unknown;
+        signature?: unknown;
+        todoId?: unknown;
+        seriesId?: unknown;
+      };
       if (
         Number.isInteger(candidate.notificationId) &&
         typeof candidate.notificationId === "number" &&
@@ -330,7 +492,9 @@ function readReminderRegistry(storage: ReminderStorage): ReminderRegistry {
       ) {
         registry[key] = {
           notificationId: candidate.notificationId,
-          signature: candidate.signature
+          signature: candidate.signature,
+          ...(typeof candidate.todoId === "string" ? { todoId: candidate.todoId } : {}),
+          ...(typeof candidate.seriesId === "string" ? { seriesId: candidate.seriesId } : {})
         };
       }
     }
@@ -338,6 +502,26 @@ function readReminderRegistry(storage: ReminderStorage): ReminderRegistry {
   } catch {
     return {};
   }
+}
+
+function shiftIsoWeekday(weekday: number, offset: number): number {
+  return ((weekday - 1 + offset + 70) % 7) + 1;
+}
+
+function isoToCapacitorWeekday(weekday: number): Weekday {
+  return (((weekday % 7) + 1) as Weekday);
+}
+
+function getIsoWeekday(date: string): number {
+  const weekday = new Date(`${date}T12:00:00`).getDay();
+  return weekday === 0 ? 7 : weekday;
+}
+
+function formatLocalDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = `${date.getMonth() + 1}`.padStart(2, "0");
+  const day = `${date.getDate()}`.padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function writeReminderRegistry(storage: ReminderStorage, registry: ReminderRegistry): void {

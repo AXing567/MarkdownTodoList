@@ -280,7 +280,7 @@ select {
 
 .settings-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   border-bottom: 1px solid #e4e9f0;
   padding-bottom: 8px;
@@ -298,7 +298,8 @@ select {
 }
 
 .settings-tab-panel > .sync-panel,
-.settings-tab-panel > .ai-settings-panel {
+.settings-tab-panel > .ai-settings-panel,
+.settings-tab-panel > .shortcut-panel {
   border: 0;
   padding: 0;
   background: transparent;
@@ -318,6 +319,8 @@ select {
 .settings-actions,
 .settings-heading-row,
 .settings-heading-row > span,
+.backup-group-heading,
+.backup-group-heading > span,
 .backup-item,
 .backup-actions {
   display: flex;
@@ -330,6 +333,7 @@ select {
 }
 
 .settings-heading-row,
+.backup-group-heading,
 .backup-item {
   justify-content: space-between;
   gap: 12px;
@@ -339,9 +343,136 @@ select {
   gap: 8px;
 }
 
+.shortcut-list {
+  border: 1px solid #e4e9f0;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.shortcut-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(170px, auto);
+  align-items: center;
+  gap: 14px;
+  padding: 11px 12px;
+}
+
+.shortcut-row + .shortcut-row {
+  border-top: 1px solid #edf1f6;
+}
+
+.shortcut-row > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.shortcut-row small {
+  color: #667085;
+  font-size: 12px;
+}
+
+.shortcut-binding {
+  justify-content: center;
+  min-width: 170px;
+  border-color: #cfd7e4;
+  background: #ffffff;
+}
+
+.shortcut-binding.capturing {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.shortcut-binding kbd {
+  font: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.backup-overview,
+.backup-group {
+  display: grid;
+}
+
+.backup-overview {
+  gap: 16px;
+}
+
+.backup-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid #e4e9f0;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.backup-summary > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-right: 1px solid #edf1f6;
+}
+
+.backup-summary > div:last-child {
+  border-right: 0;
+}
+
+.backup-summary span,
+.backup-group-heading small {
+  color: #667085;
+  font-size: 11px;
+}
+
+.backup-summary strong {
+  font-size: 14px;
+}
+
+.backup-summary .total {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.backup-group {
+  gap: 8px;
+}
+
+.backup-group + .backup-group {
+  border-top: 1px solid #edf1f6;
+  padding-top: 14px;
+}
+
+.backup-group-heading {
+  min-height: 34px;
+}
+
+.backup-group-heading > span {
+  gap: 8px;
+  min-width: 0;
+}
+
+.backup-group-heading strong {
+  font-size: 13px;
+}
+
+.backup-group-heading small {
+  border-radius: 4px;
+  padding: 2px 5px;
+  background: #eef2f6;
+}
+
+.backup-group-heading .icon-button,
+.backup-actions .icon-button {
+  width: 34px;
+  min-width: 34px;
+  min-height: 34px;
+}
+
 .diagnostic-list {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0;
   border: 1px solid #e4e9f0;
   border-radius: 7px;
@@ -353,10 +484,15 @@ select {
   min-width: 0;
   padding: 10px;
   border-right: 1px solid #edf1f6;
+  border-bottom: 1px solid #edf1f6;
 }
 
-.diagnostic-list div:last-child {
+.diagnostic-list div:nth-child(4n) {
   border-right: 0;
+}
+
+.diagnostic-list div:nth-last-child(-n + 4) {
+  border-bottom: 0;
 }
 
 .diagnostic-list dt {
@@ -741,6 +877,7 @@ select {
 }
 
 .segmented-control,
+.date-filter-field,
 .date-filters {
   display: inline-flex;
   align-items: center;
@@ -752,6 +889,7 @@ select {
 }
 
 .segmented-control button,
+.date-filter-field button,
 .date-filters button {
   min-height: 32px;
   border: 0;
@@ -760,6 +898,7 @@ select {
 }
 
 .segmented-control button.active,
+.date-filter-field button.active,
 .date-filters button.active {
   color: var(--accent);
   background: var(--accent-soft);
@@ -771,6 +910,14 @@ select {
   justify-items: end;
   gap: 7px;
   min-width: 0;
+}
+
+.date-filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+  max-width: 100%;
 }
 
 .custom-date-range {
@@ -1171,8 +1318,42 @@ select {
 }
 
 .todo.drag-target {
-  border-color: #2f80ed;
-  box-shadow: inset 0 3px 0 #2f80ed;
+  border-color: var(--priority-color, #2f80ed);
+  box-shadow: inset 0 3px 0 var(--priority-color, #2f80ed);
+}
+
+.todo-column-drop-zone {
+  display: none;
+}
+
+.todo-drag-preview {
+  position: fixed;
+  z-index: 1000;
+  top: -1000px;
+  left: -1000px;
+  display: grid;
+  gap: 3px;
+  width: min(300px, 72vw);
+  border: 1px solid #aeb9c7;
+  border-radius: 7px;
+  padding: 9px 12px;
+  color: var(--text);
+  background: rgb(255 255 255 / 0.98);
+  box-shadow: 0 14px 30px rgb(16 24 40 / 0.18);
+  pointer-events: none;
+}
+
+.todo-drag-preview strong {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todo-drag-preview span {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .todo.search-current {
@@ -1276,6 +1457,29 @@ select {
 
 .todo-edit-recurrence input {
   width: 72px;
+}
+
+.weekday-selector {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(32px, 1fr));
+  gap: 6px;
+  width: min(100%, 360px);
+}
+
+.weekday-selector button {
+  min-width: 0;
+  min-height: 36px;
+  border-color: #d7dee8;
+  padding: 0;
+  color: #4b5565;
+  background: #ffffff;
+}
+
+.weekday-selector button.active {
+  border-color: #79bdb2;
+  color: #075d56;
+  background: #e7f7f3;
+  box-shadow: inset 0 0 0 1px #b9e2da;
 }
 
 .todo-edit-reminder {
@@ -1382,6 +1586,13 @@ select {
   padding-top: 8px;
 }
 
+.subtask-input {
+  min-height: 38px;
+  max-height: 144px;
+  resize: none;
+  overflow-y: auto;
+}
+
 .todo.completed .todo-text-button span {
   color: #8a94a6;
   text-decoration: line-through;
@@ -1445,7 +1656,7 @@ select {
 .todo-context-menu {
   position: fixed;
   z-index: 30;
-  width: 150px;
+  width: 164px;
   border: 1px solid #d2d9e5;
   border-radius: 7px;
   padding: 5px;
@@ -1456,7 +1667,7 @@ select {
 .todo-context-menu-item {
   justify-content: flex-start;
   width: 100%;
-  min-height: 34px;
+  min-height: 42px;
   border: 0;
   padding: 0 9px;
   background: transparent;
@@ -1464,6 +1675,12 @@ select {
 
 .todo-context-menu-item:hover {
   background: #fff4f2;
+}
+
+.todo-context-menu-item:disabled {
+  cursor: default;
+  opacity: 0.45;
+  background: transparent;
 }
 
 .todo-context-menu-item.danger {
@@ -1588,7 +1805,337 @@ select {
   }
 }
 
+@keyframes workspace-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (min-width: 981px) {
+  button,
+  input,
+  textarea,
+  select,
+  .todo,
+  .list-row,
+  .priority-section,
+  .priority-controls,
+  .status-banner,
+  .todo-column-drop-zone {
+    transition:
+      color 140ms ease,
+      border-color 140ms ease,
+      background-color 140ms ease,
+      box-shadow 140ms ease,
+      opacity 140ms ease,
+      transform 140ms ease;
+  }
+
+  button:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .app-shell {
+    grid-template-columns: 272px minmax(0, 1fr);
+  }
+
+  .sidebar {
+    gap: 10px;
+    padding: 17px 15px;
+    background: #f8fafb;
+  }
+
+  .sidebar-header {
+    padding: 2px 3px 8px;
+  }
+
+  .sidebar-header h1 {
+    font-size: 19px;
+  }
+
+  .list-row:hover {
+    border-color: #c9d2de;
+    background: #ffffff;
+    box-shadow: 0 3px 10px rgb(16 24 40 / 0.05);
+    transform: translateY(-1px);
+  }
+
+  .workspace {
+    gap: 12px;
+    padding: 18px 22px 22px;
+  }
+
+  .workspace-header {
+    min-height: 62px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 12px;
+  }
+
+  .title-block h2 {
+    font-size: 23px;
+  }
+
+  .title-block p {
+    margin-top: 4px;
+    font-size: 13px;
+  }
+
+  .header-actions {
+    gap: 7px;
+  }
+
+  .header-actions button,
+  .counter {
+    min-height: 36px;
+  }
+
+  .header-actions button {
+    padding-inline: 10px;
+  }
+
+  .workspace-toolbar {
+    min-height: 42px;
+    border-bottom: 1px solid var(--line-soft);
+    padding-bottom: 10px;
+  }
+
+  .segmented-control,
+  .date-filter-field,
+  .date-filters {
+    background: #fbfcfd;
+  }
+
+  .segmented-control button:hover,
+  .date-filter-field button:hover,
+  .date-filters button:hover {
+    background: #eef2f6;
+  }
+
+  .segmented-control button.active,
+  .date-filter-field button.active,
+  .date-filters button.active {
+    box-shadow: inset 0 0 0 1px rgb(12 113 104 / 0.08);
+  }
+
+  .priority-grid,
+  .review-workspace {
+    animation: workspace-enter 180ms ease-out;
+  }
+
+  .priority-grid {
+    gap: 14px;
+  }
+
+  .priority-section {
+    --priority-color: var(--accent);
+    --priority-soft: var(--accent-soft);
+    min-height: 100%;
+    border: 0;
+    border-top: 3px solid var(--priority-color);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .priority-section.priority-p0 {
+    --priority-color: var(--p0);
+    --priority-soft: var(--p0-soft);
+  }
+
+  .priority-section.priority-p1 {
+    --priority-color: var(--p1);
+    --priority-soft: var(--p1-soft);
+  }
+
+  .priority-section.priority-p2 {
+    --priority-color: var(--p2);
+    --priority-soft: var(--p2-soft);
+  }
+
+  .priority-controls {
+    background: var(--canvas);
+  }
+
+  .priority-heading {
+    min-height: 64px;
+    padding: 12px 10px;
+  }
+
+  .priority-heading h3 {
+    font-size: 18px;
+  }
+
+  .priority-heading p {
+    margin-top: 3px;
+    font-size: 12px;
+  }
+
+  .priority-heading span {
+    min-width: 28px;
+    min-height: 28px;
+    font-size: 13px;
+  }
+
+  .add-form {
+    padding: 11px 2px 13px;
+  }
+
+  .todo-draft-input {
+    min-height: 64px;
+    background: #ffffff;
+  }
+
+  .todo-list {
+    gap: 7px;
+    padding: 12px 2px 16px;
+  }
+
+  .todo {
+    border-color: #dfe5ec;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgb(16 24 40 / 0.035);
+  }
+
+  .todo:hover {
+    border-color: #bec9d6;
+    box-shadow: 0 5px 14px rgb(16 24 40 / 0.075);
+    transform: translateY(-1px);
+  }
+
+  .todo.dragging {
+    opacity: 0.38;
+    box-shadow: none;
+    transform: scale(0.985);
+  }
+
+  .todo.dragging-family-member {
+    border-color: #c8d2dd;
+    opacity: 0.52;
+    box-shadow: none;
+    transform: translateX(2px);
+  }
+
+  .todo.drag-target {
+    background: var(--priority-soft);
+    box-shadow:
+      inset 0 3px 0 var(--priority-color),
+      0 5px 14px rgb(16 24 40 / 0.07);
+    transform: translateY(1px);
+  }
+
+  .todo.child-todo {
+    margin-left: 20px;
+    border-left-color: #87bdb4;
+    background: #fbfcfd;
+    box-shadow: none;
+  }
+
+  .todo.child-todo:hover {
+    background: #ffffff;
+  }
+
+  .todo-meta-row > span:not(.created-date) {
+    border-radius: 4px;
+    padding: 2px 5px;
+    background: #f1f4f7;
+  }
+
+  .todo-meta-row .created-date {
+    color: #7b8797;
+  }
+
+  .priority-section.drag-available {
+    box-shadow: inset 0 0 0 1px #dce3eb;
+  }
+
+  .priority-section.drag-hover {
+    background: var(--priority-soft);
+    box-shadow: inset 0 0 0 1px var(--priority-color);
+  }
+
+  .priority-section.drag-hover .priority-controls {
+    background: var(--priority-soft);
+  }
+
+  .todo-column-drop-zone {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 34px;
+    min-height: 34px;
+    border: 1px dashed transparent;
+    border-radius: 6px;
+    color: transparent;
+    font-size: 12px;
+    visibility: hidden;
+  }
+
+  .priority-section.drag-available .todo-column-drop-zone {
+    color: var(--priority-color);
+    visibility: visible;
+  }
+
+  .priority-section.drag-available .todo-column-drop-zone:hover,
+  .todo-column-drop-zone.active {
+    border-color: var(--priority-color);
+    background: var(--priority-soft);
+  }
+
+  .todo-column-drop-zone.active {
+    box-shadow: inset 0 0 0 1px var(--priority-color);
+    transform: translateY(-1px);
+  }
+}
+
+@media (min-width: 981px) and (max-width: 1440px) {
+  .todo-edit-actions {
+    grid-template-columns: minmax(0, 1fr) 38px;
+  }
+
+  .todo-edit-actions .due-date-field {
+    grid-column: 1 / -1;
+  }
+
+  .todo-edit-actions > button:not(.icon-button) {
+    width: 100%;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  button,
+  input,
+  textarea,
+  select,
+  .todo,
+  .list-row,
+  .priority-section,
+  .priority-controls,
+  .status-banner,
+  .todo-column-drop-zone {
+    transition: none;
+  }
+
+  .priority-grid,
+  .review-workspace {
+    animation: none;
+  }
+
+  button:active:not(:disabled),
+  .todo:hover,
+  .todo.dragging,
+  .todo.dragging-family-member,
+  .todo.drag-target,
+  .list-row:hover,
+  .todo-column-drop-zone.active {
+    transform: none;
+  }
+
   .todo.completion-effect,
   .todo.completion-effect .check-button,
   .todo.completion-effect .todo-text-button {
@@ -1643,6 +2190,11 @@ select {
     overflow-x: auto;
   }
 
+  .date-filter-controls {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
   .date-filter-area {
     justify-items: start;
     width: 100%;
@@ -1686,19 +2238,48 @@ select {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .diagnostic-list div {
+  .backup-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .backup-summary > div:nth-child(2) {
     border-right: 0;
+  }
+
+  .backup-summary > div:nth-child(-n + 2) {
     border-bottom: 1px solid #edf1f6;
   }
 
-  .diagnostic-list div:last-child {
-    grid-column: 1 / -1;
+  .diagnostic-list div {
+    border-right: 1px solid #edf1f6;
+    border-bottom: 1px solid #edf1f6;
+  }
+
+  .diagnostic-list div:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .diagnostic-list div:nth-last-child(-n + 2) {
     border-bottom: 0;
   }
 
   .settings-actions {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .settings-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .shortcut-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .shortcut-binding {
+    width: 100%;
+    min-width: 0;
   }
 
   .mobile-topbar {
@@ -1875,6 +2456,25 @@ select {
 
   .todo-edit-actions {
     grid-template-columns: minmax(0, 1fr) 38px;
+  }
+
+  .todo.editing .todo-edit-fields {
+    display: contents;
+  }
+
+  .todo.editing .todo-edit-fields > * {
+    grid-column: 2;
+  }
+
+  .todo.editing .todo-edit-fields > .weekday-selector {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(7, minmax(42px, 1fr));
+    gap: 4px;
+    width: 100%;
+  }
+
+  .weekday-selector button {
+    min-height: 42px;
   }
 
   .todo-edit-reminder,

@@ -1,17 +1,76 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TodoStore } from "./store";
 
 let tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
   tempDirs = [];
 });
 
 describe("TodoStore", () => {
+  it("periodically materializes scheduled occurrences once", async () => {
+    const store = new TodoStore(await createTempStorePath());
+    const initial = await store.applyOperations([
+      {
+        id: "create-series-list",
+        type: "createList",
+        createdAt: "2026-07-16T00:00:00.000Z",
+        payload: { listId: "series-list", name: "Reports" }
+      },
+      {
+        id: "add-series-source",
+        type: "addTodo",
+        createdAt: "2026-07-16T00:01:00.000Z",
+        payload: {
+          listId: "series-list",
+          todoId: "report-source",
+          priority: "P1",
+          text: "Submit report",
+          dueDate: "2026-07-15",
+          recurrence: {
+            unit: "week",
+            interval: 1,
+            weekdays: [3, 5],
+            timeZone: "Asia/Shanghai"
+          },
+          recurrenceSeries: {
+            id: "series-report",
+            anchorDate: "2026-07-15",
+            occurrenceDate: "2026-07-15"
+          }
+        }
+      }
+    ]);
+
+    expect(initial.snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-07-22")).toBe(
+      true
+    );
+
+    const first = await store.reconcileScheduledRecurrences(
+      new Date("2026-08-01T00:00:00.000Z")
+    );
+    const second = await store.reconcileScheduledRecurrences(
+      new Date("2026-08-01T00:00:00.000Z")
+    );
+
+    expect(first.changed).toBe(true);
+    expect(first.snapshot.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual(
+      expect.arrayContaining(["2026-08-05", "2026-08-07"])
+    );
+    expect(first.snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-08-12")).toBe(false);
+    expect(first.snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-08-14")).toBe(false);
+    expect(second.changed).toBe(false);
+    expect(second.snapshot.version).toBe(first.snapshot.version);
+
+    const reloadedStore = new TodoStore(await reuseLastStorePath());
+    await expect(reloadedStore.readSnapshot()).resolves.toEqual(first.snapshot);
+  });
+
   it("persists applied operations", async () => {
     const store = new TodoStore(await createTempStorePath());
 
@@ -50,6 +109,142 @@ describe("TodoStore", () => {
         createdAt: "2026-06-15T00:02:00.000Z"
       })
     );
+
+    const reloadedStore = new TodoStore(await reuseLastStorePath());
+    await expect(reloadedStore.readSnapshot()).resolves.toEqual(result.snapshot);
+  });
+
+  it("acknowledges an operation replay after restart without rewriting", async () => {
+    const filePath = await createTempStorePath();
+    const operations = [
+      {
+        id: "op-create-idempotent",
+        type: "createList" as const,
+        createdAt: "2026-07-21T00:00:00.000Z",
+        payload: { listId: "list-idempotent", name: "Idempotent" }
+      },
+      {
+        id: "op-add-idempotent",
+        type: "addTodo" as const,
+        createdAt: "2026-07-21T00:01:00.000Z",
+        payload: {
+          listId: "list-idempotent",
+          todoId: "todo-idempotent",
+          priority: "P0" as const,
+          text: "Created once"
+        }
+      }
+    ];
+    const firstStore = new TodoStore(filePath);
+    const first = await firstStore.applyOperations(operations);
+    const backupCount = (await firstStore.listBackups()).length;
+
+    const restartedStore = new TodoStore(filePath);
+    const replay = await restartedStore.applyOperations(operations);
+
+    expect(replay.snapshot).toEqual(first.snapshot);
+    expect(replay.acceptedOperationIds).toEqual([
+      "op-create-idempotent",
+      "op-add-idempotent"
+    ]);
+    expect(replay.snapshot.lists[0]?.todos).toHaveLength(1);
+    expect(await restartedStore.listBackups()).toHaveLength(backupCount);
+  });
+
+  it("rejects reuse of an operation id with a different payload", async () => {
+    const store = new TodoStore(await createTempStorePath());
+    await store.applyOperations([
+      {
+        id: "op-conflict",
+        type: "createList",
+        createdAt: "2026-07-21T00:00:00.000Z",
+        payload: { listId: "list-one", name: "One" }
+      }
+    ]);
+
+    await expect(
+      store.applyOperations([
+        {
+          id: "op-conflict",
+          type: "createList",
+          createdAt: "2026-07-21T00:00:00.000Z",
+          payload: { listId: "list-two", name: "Two" }
+        }
+      ])
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    await expect(store.readSnapshot()).resolves.toEqual(
+      expect.objectContaining({
+        version: 1,
+        lists: [expect.objectContaining({ id: "list-one" })]
+      })
+    );
+  });
+
+  it("persists an atomic cross-priority family move", async () => {
+    const store = new TodoStore(await createTempStorePath());
+
+    const result = await store.applyOperations([
+      {
+        id: "op-create",
+        type: "createList",
+        createdAt: "2026-07-15T00:00:00.000Z",
+        payload: { listId: "list-1", name: "Roadmap" }
+      },
+      {
+        id: "op-add-parent",
+        type: "addTodo",
+        createdAt: "2026-07-15T00:01:00.000Z",
+        payload: { listId: "list-1", todoId: "parent", priority: "P1", text: "Parent" }
+      },
+      {
+        id: "op-add-child",
+        type: "addTodo",
+        createdAt: "2026-07-15T00:02:00.000Z",
+        payload: {
+          listId: "list-1",
+          todoId: "child",
+          parentId: "parent",
+          priority: "P1",
+          text: "Child"
+        }
+      },
+      {
+        id: "op-add-grandchild",
+        type: "addTodo",
+        createdAt: "2026-07-15T00:03:00.000Z",
+        payload: {
+          listId: "list-1",
+          todoId: "grandchild",
+          parentId: "child",
+          priority: "P1",
+          text: "Grandchild"
+        }
+      },
+      {
+        id: "op-add-target",
+        type: "addTodo",
+        createdAt: "2026-07-15T00:04:00.000Z",
+        payload: { listId: "list-1", todoId: "target", priority: "P2", text: "Target" }
+      },
+      {
+        id: "op-move-family",
+        type: "moveTodo",
+        createdAt: "2026-07-15T00:05:00.000Z",
+        payload: {
+          listId: "list-1",
+          todoId: "parent",
+          targetPriority: "P2",
+          targetTodoId: "target"
+        }
+      }
+    ]);
+
+    expect(result.snapshot.lists[0]?.todos).toEqual([
+      expect.objectContaining({ id: "parent", priority: "P2" }),
+      expect.objectContaining({ id: "child", parentId: "parent", priority: "P2" }),
+      expect.objectContaining({ id: "grandchild", parentId: "child", priority: "P2" }),
+      expect.objectContaining({ id: "target", priority: "P2" })
+    ]);
 
     const reloadedStore = new TodoStore(await reuseLastStorePath());
     await expect(reloadedStore.readSnapshot()).resolves.toEqual(result.snapshot);
@@ -134,6 +329,103 @@ describe("TodoStore", () => {
     });
   });
 
+  it("bounds daily, pre-write, and pre-restore backups independently", async () => {
+    vi.useFakeTimers();
+    const store = new TodoStore(await createTempStorePath(), {
+      backupRetention: { daily: 2, preWrite: 2, preRestore: 1 }
+    });
+
+    vi.setSystemTime(new Date("2026-07-14T08:00:00.000Z"));
+    await store.ensureDailyBackup();
+    vi.setSystemTime(new Date("2026-07-15T08:00:00.000Z"));
+    await store.ensureDailyBackup();
+    vi.setSystemTime(new Date("2026-07-16T08:00:00.000Z"));
+    await store.ensureDailyBackup();
+
+    await store.applyOperations([
+      {
+        id: "create",
+        type: "createList",
+        createdAt: "2026-07-16T08:01:00.000Z",
+        payload: { listId: "list", name: "Retention" }
+      }
+    ]);
+    await store.applyOperations([
+      {
+        id: "add-1",
+        type: "addTodo",
+        createdAt: "2026-07-16T08:02:00.000Z",
+        payload: { listId: "list", todoId: "one", priority: "P0", text: "One" }
+      }
+    ]);
+    await store.applyOperations([
+      {
+        id: "add-2",
+        type: "addTodo",
+        createdAt: "2026-07-16T08:03:00.000Z",
+        payload: { listId: "list", todoId: "two", priority: "P1", text: "Two" }
+      }
+    ]);
+
+    const restoreTarget = (await store.listBackups()).find(
+      (backup) => backup.reason === "daily"
+    );
+    if (!restoreTarget) throw new Error("Expected a daily backup");
+    await store.restoreBackup(restoreTarget.id);
+    await store.restoreBackup(restoreTarget.id);
+
+    const backups = await store.listBackups();
+    expect(backups.filter((backup) => backup.reason === "daily")).toHaveLength(2);
+    expect(backups.filter((backup) => backup.reason === "pre-write")).toHaveLength(2);
+    expect(backups.filter((backup) => backup.reason === "pre-restore")).toHaveLength(1);
+    expect(store.getBackupPolicy()).toEqual({
+      daily: 2,
+      preWrite: 2,
+      preRestore: 1,
+      total: 5
+    });
+  });
+
+  it("enforces a lower retention policy when a store restarts", async () => {
+    const filePath = await createTempStorePath();
+    const initialStore = new TodoStore(filePath, { backupRetention: 5 });
+    await initialStore.applyOperations([
+      {
+        id: "create",
+        type: "createList",
+        createdAt: "2026-07-16T08:00:00.000Z",
+        payload: { listId: "list", name: "Restart" }
+      }
+    ]);
+    for (let index = 0; index < 3; index += 1) {
+      await initialStore.applyOperations([
+        {
+          id: `add-${index}`,
+          type: "addTodo",
+          createdAt: `2026-07-16T08:0${index + 1}:00.000Z`,
+          payload: {
+            listId: "list",
+            todoId: `todo-${index}`,
+            priority: "P0",
+            text: `Todo ${index}`
+          }
+        }
+      ]);
+    }
+    expect(
+      (await initialStore.listBackups()).filter((backup) => backup.reason === "pre-write")
+    ).toHaveLength(4);
+
+    const restartedStore = new TodoStore(filePath, {
+      backupRetention: { daily: 14, preWrite: 1, preRestore: 3 }
+    });
+    await restartedStore.enforceBackupRetention();
+
+    expect(
+      (await restartedStore.listBackups()).filter((backup) => backup.reason === "pre-write")
+    ).toHaveLength(1);
+  });
+
   it("restores a backup with a new version and creates a safety backup", async () => {
     const store = new TodoStore(await createTempStorePath());
     await store.applyOperations([
@@ -170,6 +462,41 @@ describe("TodoStore", () => {
     expect(await store.readBackup(restored.safetyBackupId)).toEqual(
       expect.objectContaining({ reason: "pre-restore", snapshotVersion: 2 })
     );
+  });
+
+  it("clears operation receipts when restoring an older snapshot", async () => {
+    const store = new TodoStore(await createTempStorePath());
+    const createOperation = {
+      id: "restore-receipt-create",
+      type: "createList" as const,
+      createdAt: "2026-07-21T00:00:00.000Z",
+      payload: { listId: "restore-receipt-list", name: "Restore receipt" }
+    };
+    const addOperation = {
+      id: "restore-receipt-add",
+      type: "addTodo" as const,
+      createdAt: "2026-07-21T00:01:00.000Z",
+      payload: {
+        listId: "restore-receipt-list",
+        todoId: "restore-receipt-todo",
+        priority: "P0" as const,
+        text: "Replay after restore"
+      }
+    };
+    await store.applyOperations([createOperation]);
+    await store.applyOperations([addOperation]);
+    const target = (await store.listBackups()).find(
+      (backup) => backup.reason === "pre-write" && backup.snapshotVersion === 1
+    );
+    if (!target) throw new Error("Expected pre-add backup");
+
+    const restored = await store.restoreBackup(target.id);
+    expect(restored.snapshot.lists[0]?.todos).toEqual([]);
+
+    const replayed = await store.applyOperations([addOperation]);
+    expect(replayed.snapshot.lists[0]?.todos).toEqual([
+      expect.objectContaining({ id: "restore-receipt-todo" })
+    ]);
   });
 });
 
