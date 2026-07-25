@@ -108,6 +108,87 @@ Wrong: delete only the parent checkbox and leave orphaned indented tasks.
 Correct: collect descendant IDs and remove each owned task, continuation, and
 metadata line in the same mutation.
 
+## Scenario: Atomic Cross-Priority Family Moves
+
+### 1. Scope / Trigger
+
+Use this contract when a root todo moves between P0, P1, and P2 in local
+Markdown or a remote sync snapshot.
+
+### 2. Signatures
+
+```ts
+moveTodoInFile(
+  filePath: string,
+  todoId: string,
+  targetPriority: Priority,
+  targetTodoId?: string
+): Promise<TodoItem[]>
+
+type MoveTodoRequest = {
+  listId: string;
+  todoId: string;
+  targetPriority: Priority;
+  targetTodoId?: string;
+};
+```
+
+Sync operation name: `moveTodo`. Server protocol: 5. Required feature flag:
+`features.crossPriorityMoves`.
+
+### 3. Contracts
+
+* Only a root todo can initiate a cross-priority move. Its complete descendant
+  tree moves atomically and preserves hierarchy, relative order, text, dates,
+  recurrence, reminders, and completion state.
+* `targetTodoId` is optional. When present it must identify a root todo in
+  `targetPriority` and insertion occurs before that target. When omitted, the
+  family is appended to the target priority before the next Markdown heading.
+* A child cannot move independently or be used as the cross-priority target.
+  Same-parent child sorting continues to use `reorderTodo`.
+* Local Markdown moves the owning task line, continuation lines, metadata, and
+  every descendant block as one unit. Remote snapshots rewrite the priority of
+  every family member in one `moveTodo` operation.
+* `TodoStore` persists the resulting snapshot before acknowledging the batch;
+  reloading the store must return the same family order and priorities.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected behavior |
+|------|-------------------|
+| P1 root with children moves before a P2 root | Entire family becomes P2 and remains contiguous |
+| Target priority is empty | Insert at that priority section or snapshot boundary |
+| `targetTodoId` omitted | Append before the next heading or after the last target-priority item |
+| Source is a child | Reject with `INVALID_TODO_MOVE` locally and remotely |
+| Target is a child or inside the moving family | Reject without modifying persistence |
+| Target priority is invalid | Reject with `INVALID_TODO_MOVE` |
+| Store process restarts after success | Reload the exact moved snapshot |
+
+### 5. Good/Base/Bad Cases
+
+* Good: collect the root family once, validate the destination, remove it, set
+  every member's priority, and insert the family in one mutation.
+* Base: moving a root with no children behaves like a one-item family move.
+* Bad: update only the root priority or persist a priority update and reorder as
+  two independent writes.
+
+### 6. Tests Required
+
+* `src/main/markdownTodo.test.ts`: root, child, and grandchild move together;
+  empty/end insertion works; independent child and child-target moves reject.
+* `src/shared/syncModel.test.ts`: the remote family is atomic and invalid moves
+  return `INVALID_TODO_MOVE` without a partial update.
+* `src/server/store.test.ts`: reload a persisted cross-priority family move and
+  assert order, ownership, and priorities match the acknowledged snapshot.
+
+### 7. Wrong vs Correct
+
+Wrong: rewrite the root task under P2 and leave its indented Markdown children
+under P1, or send separate update and reorder operations.
+
+Correct: move the complete Markdown block or snapshot family through one
+`moveTodo` contract and acknowledge only the fully persisted result.
+
 ## Scenario: Persistent AI Review Records
 
 ### 1. Scope / Trigger
@@ -173,7 +254,19 @@ completion creates its next occurrence in local or remote storage.
 ### 2. Signatures
 
 ```ts
-type TodoRecurrence = { unit: "day" | "week" | "month"; interval: number };
+type TodoRecurrence = {
+  unit: "day" | "week" | "month";
+  interval: number;
+  weekdays?: Array<1 | 2 | 3 | 4 | 5 | 6 | 7>;
+  timeZone?: string;
+  skippedDates?: string[];
+};
+
+type TodoRecurrenceSeries = {
+  id: string;
+  anchorDate: string;
+  occurrenceDate: string;
+};
 
 createNextRecurringMetadata(todo, completedAt): TodoDateMetadata | null
 calculateNextRecurrenceDate(dueDate, completedAt, recurrence): string
@@ -184,17 +277,38 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 ### 3. Contracts
 
 * `interval` is an integer from 1 through 365.
-* Markdown stores `recurrence` and `recurrenceKey` in the owning todo metadata
-  comment. Remote snapshots store the same fields on `TodoItem`.
+* `weekdays` is valid only for weekly rules. Values are unique ISO weekdays
+  from 1 through 7. `skippedDates` contains unique valid `YYYY-MM-DD` dates.
+* Markdown stores `recurrence`, `recurrenceSeries`, and `recurrenceKey` in the
+  owning todo metadata comment. Remote snapshots and backups store the same
+  fields on `TodoItem` without a migration.
+* A multi-weekday series keeps one nearest current/future occurrence per
+  selected weekday. Each occurrence has an independent due date, reminder,
+  completion state, overdue state, and deterministic key
+  `${seriesId}:${occurrenceDate}`.
+* Scheduled reconciliation searches the next 14 calendar days for candidates,
+  then retains only the nearest valid date for each selected weekday. Running
+  it repeatedly must not duplicate an occurrence or depend on another weekday
+  being completed.
+* Reconciliation preserves completed history, incomplete overdue work, the
+  anchor occurrence, and any occurrence that owns children. It removes only
+  surplus incomplete future derived occurrences and returns their IDs so local
+  Markdown and remote snapshots converge to the same set.
+* Deleting one series occurrence adds its `occurrenceDate` to every remaining
+  member's `skippedDates` before reconciliation. The deleted date must not be
+  materialized again. Stopping a series removes future occurrences while
+  preserving the selected occurrence as a normal todo.
 * Completing an incomplete recurring todo creates one incomplete successor. Its
   `createdAt` is the completion timestamp and its date is advanced until it is
-  later than the local completion date.
+  later than the local completion date. This legacy behavior remains for rules
+  without series metadata.
 * Renderer and local-service completions generated by the app use
   `createLocalCompletionTimestamp`, including the UTC offset. The date prefix
   therefore remains the user's local calendar date when the same operation is
   replayed on a VPS in another timezone.
 * `recurrenceKey` is `${sourceTodoId}:${completedAt}`. Local and remote writers
-  must check it before inserting, so a retried completion is idempotent.
+  use that form for legacy completion successors and the series/date form for
+  scheduled occurrences. Writers must check it before inserting.
 * A successor keeps the source text, priority, recurrence, and `parentId`.
   Clearing recurrence through an update sends `null` and removes the metadata.
 * Todo editing omits the `recurrence` update field when the rule did not change.
@@ -207,6 +321,14 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 |------|-------------------|
 | Unit is not day/week/month | Reject with `INVALID_RECURRENCE` |
 | Interval is outside 1..365 or not an integer | Reject with `INVALID_RECURRENCE` |
+| Weekday is outside 1..7, duplicated, or used by a non-weekly rule | Reject with `INVALID_RECURRENCE` |
+| `skippedDates` contains an invalid calendar date | Reject with `INVALID_RECURRENCE` |
+| Wednesday is incomplete when Friday arrives | Materialize and remind Friday independently |
+| Scheduled reconciliation is retried | Keep one occurrence for each series/date key |
+| Old Monday series contains today plus two later Mondays | Keep today and remove the two surplus future derived occurrences |
+| Nearest occurrence is completed | Preserve it as history and materialize the next valid date for that weekday |
+| Surplus future occurrence owns a child | Preserve the occurrence and child rather than deleting user data |
+| One occurrence is deleted | Persist its skipped date and do not recreate it |
 | Source has a future due date | Advance from that due date |
 | Source due date is missing or stale | Advance from completion date to a future date |
 | Completion happens near local midnight | Use the offset-bearing local date, not the timestamp's UTC date |
@@ -224,13 +346,16 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 
 ### 6. Tests Required
 
-* `src/shared/recurrence.test.ts`: date advancement, local-midnight behavior,
-  and invalid intervals.
-* `src/main/markdownTodo.test.ts`: duplicate completion creates one successor
-  and a recurring child remains nested.
-* `src/shared/syncModel.test.ts`: retried remote completion is idempotent and a
-  recurring child keeps `parentId`.
-* `src/shared/markdownFormat.test.ts`: recurrence metadata round-trips.
+* `src/shared/recurrence.test.ts`: legacy date advancement, nearest-per-weekday
+  convergence, completed history, every-N-weeks behavior, skipped dates, and
+  invalid rules.
+* `src/main/markdownTodo.test.ts`: idempotent materialization, surplus Markdown
+  block removal, one-occurrence deletion, stop-series behavior, legacy
+  completion, and nested recurrence.
+* `src/shared/syncModel.test.ts`: the remote writer matches local series,
+  surplus snapshot convergence, deletion, stop, and retry semantics.
+* `src/shared/markdownFormat.test.ts`: all recurrence and series metadata
+  round-trips through Markdown.
 
 ### 7. Wrong vs Correct
 
@@ -329,18 +454,33 @@ backup downloads, and restoring server state.
 ### 2. Signatures
 
 ```ts
-new TodoStore(dataPath, { backupRetention })
+type SyncBackupRetention = {
+  daily: number;
+  preWrite: number;
+  preRestore: number;
+};
+
+new TodoStore(dataPath, { backupRetention: SyncBackupRetention })
 TodoStore.ensureDailyBackup(): Promise<SyncBackupSummary>
+TodoStore.enforceBackupRetention(): Promise<void>
+TodoStore.getBackupPolicy(): SyncBackupPolicy
 TodoStore.listBackups(): Promise<SyncBackupSummary[]>
 TodoStore.readBackup(backupId): Promise<SyncBackupRecord>
 TodoStore.restoreBackup(backupId): Promise<SyncBackupRestoreResponse>
 
 GET  /api/backups
+GET  /api/backup-policy
 GET  /api/backups/:backupId
 POST /api/backups/:backupId/restore
 ```
 
-Environment: `TODO_BACKUP_RETENTION` is a positive integer and defaults to 30.
+Environment defaults:
+
+```text
+TODO_DAILY_BACKUP_RETENTION=14
+TODO_WRITE_BACKUP_RETENTION=10
+TODO_RESTORE_BACKUP_RETENTION=3
+```
 
 ### 3. Contracts
 
@@ -350,13 +490,19 @@ Environment: `TODO_BACKUP_RETENTION` is a positive integer and defaults to 30.
 * Every non-empty operation batch writes a `pre-write` backup before replacing
   the snapshot. Startup and the hourly scheduler ensure at most one `daily`
   backup for each UTC date.
-* Retention is bounded independently for daily backups and safety backups
-  (`pre-write` plus `pre-restore`).
+* Retention is independently bounded at 14 `daily`, 10 `pre-write`, and 3
+  `pre-restore` files by default. Frequent writes cannot evict daily or restore
+  recovery points.
+* The server enforces retention before creating the startup daily backup and
+  after every new backup. Restarting with a lower policy prunes existing files.
+* Backup timestamps generated by one store process are strictly increasing,
+  even when several backups occur in the same millisecond. This prevents a new
+  file from being selected as expired during a tied timestamp sort.
 * Restore runs on the store write queue, first creates `pre-restore`, then
   assigns a version greater than both current and restored versions. The route
   broadcasts that version over WebSocket after persistence succeeds.
-* All `/api/backups` routes require the normal bearer token. Clients must refuse
-  restore while local sync operations are pending.
+* All backup and policy routes require the normal bearer token. The policy route
+  is read-only. Clients must refuse restore while local sync operations are pending.
 
 ### 4. Validation & Error Matrix
 
@@ -369,20 +515,28 @@ Environment: `TODO_BACKUP_RETENTION` is a positive integer and defaults to 30.
 | Restore succeeds | Return restored snapshot plus restored and safety backup IDs |
 | Client has pending operations | Reject before sending the restore request |
 | Scheduled daily backup fails | Log the failure and keep the server process alive |
+| More than one reason exceeds its limit | Prune that reason only |
+| Server restarts with excess backups | Prune before normal startup completes |
+| Old server returns policy 404 | Keep list/download/restore working with no policy limits shown |
+| Policy payload is malformed | Ignore policy metadata without hiding backups |
+| Multiple backups share one wall-clock millisecond | Generate increasing timestamps and keep the newest file |
 
 ### 5. Good/Base/Bad Cases
 
-* Good: restore is serialized with normal writes and creates a safety backup.
+* Good: restore is serialized with normal writes, creates a `pre-restore`
+  backup, and leaves the daily and pre-write quotas independent.
 * Base: an empty server can still create and restore a version-zero backup.
 * Bad: overwrite `sync-server.json` directly from an HTTP handler or accept a
   backup ID as an arbitrary filesystem path.
 
 ### 6. Tests Required
 
-* `src/server/store.test.ts`: pre-write/daily retention, malformed IDs, safety
-  backup creation, and monotonic restored version.
+* `src/server/store.test.ts`: independent reason limits, restart pruning,
+  same-millisecond creation, malformed IDs, restore backup creation, and
+  monotonic restored version.
 * `src/renderer/src/remoteTodoApi.test.ts`: capability negotiation, list,
-  download, restore, snapshot replacement, and pending-operation rejection.
+  policy/404/malformed fallback, download, restore, snapshot replacement, and
+  pending-operation rejection.
 
 ### 7. Wrong vs Correct
 
@@ -391,3 +545,244 @@ ignore the change.
 
 Correct: restore through `TodoStore.restoreBackup`, assign a newer version, and
 broadcast it only after the write completes.
+
+Wrong: combine `pre-write` and `pre-restore` into one quota or prune only when a
+new client mutation arrives.
+
+Correct: apply per-reason limits at startup and after backup creation, and expose
+the effective policy through the authenticated read-only endpoint.
+
+## Scenario: Durable Operation Receipts And WebSocket Liveness
+
+### 1. Scope / Trigger
+
+Use this contract whenever a client may retry an operation after losing an HTTP
+response, or whenever a WebSocket can remain open while a desktop/mobile app is
+backgrounded.
+
+### 2. Signatures
+
+```ts
+type StoreFile = {
+  snapshot: SyncServerSnapshot;
+  operationReceipts: Array<{ id: string; fingerprint: string }>;
+};
+
+TodoStore.applyOperations(operations: SyncOperation[]): Promise<SyncOperationResponse>
+startWebSocketHeartbeat(server: WebSocketServer, intervalMs = 30_000): () => void
+```
+
+`SyncModelErrorCode` includes `IDEMPOTENCY_CONFLICT`. The fingerprint is a
+SHA-256 hash of the operation's canonical JSON payload.
+
+### 3. Contracts
+
+* Snapshot and receipts are read and written on the same serialized store write
+  queue. A successful response is sent only after both are durable.
+* The first use of an operation ID stores `{ id, fingerprint }`. Replaying the
+  same ID and payload acknowledges the ID and returns the current snapshot
+  without applying it again, advancing the version, or creating a backup.
+* Reusing an ID with different content rejects the complete batch with
+  `IDEMPOTENCY_CONFLICT`; no operation in that batch is applied.
+* Receipts are retained across process restarts. Restoring a backup writes the
+  restored snapshot with an empty receipt list so pre-restore acknowledgements
+  cannot suppress valid operations against the restored state. Sync operations
+  carry desired state (for example `completed: boolean`) or stable entity IDs,
+  so replay after restore converges instead of toggling relative state.
+* Store replacement writes JSON to a same-directory random `.tmp` path and then
+  renames it over the configured data path. Missing files create an empty store;
+  JSON parse and filesystem errors propagate instead of overwriting data with an
+  empty snapshot.
+* The server sends a protocol-level WebSocket ping every 30 seconds. A socket
+  that fails to pong before the next interval is terminated. Browser WebSocket
+  clients answer protocol pings without relying on throttled renderer timers.
+* Stopping the server clears the heartbeat interval and detaches its connection
+  listener. The interval is `unref()`'d so it cannot keep shutdown alive.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected behavior |
+|------|-------------------|
+| Same ID and same payload is retried | Acknowledge once more; do not mutate, back up, or broadcast a new version |
+| Same ID and different payload | Return `IDEMPOTENCY_CONFLICT` (HTTP 409); keep snapshot and receipts unchanged |
+| Process restarts, then receives an acknowledged operation | Read the receipt and treat it as a replay |
+| Backup restore succeeds | Persist the restored snapshot with zero operation receipts |
+| Client still owns a pending operation after restore | Reapply its desired state; do not acknowledge it from the pre-restore receipt namespace |
+| JSON file is missing | Start from an empty store |
+| JSON parsing fails | Fail the read/startup path; never replace it with empty data |
+| Open socket returns pong | Keep it and send the next ping |
+| Open socket misses one full pong window | Call `terminate()` |
+| Heartbeat ping throws | Terminate only that socket and continue the loop |
+
+### 5. Good/Base/Bad Cases
+
+* Good: persist the operation result and its durable receipt atomically, then
+  acknowledge the client operation ID.
+* Base: an empty operation batch returns the current snapshot and no accepted IDs.
+* Bad: deduplicate only in process memory, cap receipts by count, or acknowledge
+  before persistence; a restart or delayed retry can then create duplicate todos.
+
+### 6. Tests Required
+
+* `src/server/store.test.ts`: same-payload replay, conflicting reuse, restart
+  replay, restore-then-replay, no duplicate backup, and persisted receipt shape.
+* `src/server/webSocketHeartbeat.test.ts`: ping, pong survival, missed-pong
+  termination, ping failure, closed-socket skip, and cleanup.
+* Route tests or isolated server verification must assert conflict status 409 and
+  that only a newly persisted snapshot version is broadcast.
+
+### 7. Wrong vs Correct
+
+Wrong: assume a lost response means the write failed and send a newly generated
+operation ID; the server cannot distinguish that retry from a second user action.
+
+Correct: retain the original operation ID in the durable client queue and let
+the server's persisted fingerprint receipt acknowledge a byte-equivalent retry.
+
+Wrong: run a JavaScript heartbeat in the renderer; background throttling can
+make a healthy browser appear dead.
+
+Correct: use server-side WebSocket ping/pong and let the browser protocol stack
+answer independently of renderer scheduling.
+
+## Scenario: Duplicate Todo ID Recovery And Add Idempotency
+
+### 1. Scope / Trigger
+
+Use this contract when applying remote `addTodo` operations or reading a legacy
+snapshot that may contain more than one todo with the same ID.
+
+### 2. Signatures
+
+```ts
+deduplicateTodosById(todos: TodoItem[]): TodoItem[]
+applySyncOperation(snapshot, addTodoOperation): SyncServerSnapshot
+```
+
+`TodoItem.id` is unique within one `TodoListDocument`.
+
+### 3. Contracts
+
+* A repeated `addTodo` whose `todoId` already exists is an idempotent replay.
+  Return the current snapshot unchanged, but let `TodoStore.applyOperations`
+  acknowledge the operation ID so the client pending queue can clear.
+* Different operation IDs with the same `todoId` follow the same rule. The first
+  stored record remains authoritative and later payload fields do not replace it.
+* A legacy snapshot containing duplicate IDs remains readable. Renderer state,
+  filtering, search, hierarchy ordering, counts, and review summaries retain the
+  first record for each ID in snapshot order.
+* Duplicate recovery is read-only. Do not silently delete, merge, rename, or
+  persist historical rows during snapshot reads or server startup.
+* A later explicit update acts on the authoritative record through the existing
+  ID lookup. Existing delete behavior may remove every corrupted row sharing the
+  ID; that user mutation is distinct from read-time normalization.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected behavior |
+|------|-------------------|
+| Same add operation is retried | Keep one todo and acknowledge the retry |
+| Different operation ID reuses an existing `todoId` | Keep the first record unchanged |
+| Duplicate add is followed by update in one batch | Apply the update to the existing record |
+| First duplicate is completed, second is open | Hidden-completed UI shows neither record |
+| Completed visibility is enabled | Show the first completed record once |
+| Snapshot read finds duplicate IDs | Return data without writing a migration |
+| No duplicate IDs exist | Preserve the original todo array reference in the renderer helper |
+
+### 5. Good/Base/Bad Cases
+
+* Good: make `addTodo` idempotent by `todoId`, acknowledge retries, and normalize
+  only the renderer copy of historical data.
+* Base: a unique new ID creates one todo and advances the snapshot version.
+* Bad: append every retried add, reject the whole snapshot as empty, or rewrite
+  production data while merely opening a list.
+
+### 6. Tests Required
+
+* `src/shared/syncModel.test.ts`: replay with a different operation ID keeps one
+  todo, returns the same snapshot, and permits a subsequent update.
+* `src/renderer/src/dateReview.test.ts`: a production-shaped completed/open
+  duplicate keeps the first row across filtering, search, and review summaries.
+* Full lint, typecheck, test, and production build checks remain required.
+
+### 7. Wrong vs Correct
+
+Wrong: collect matching todo IDs before handling duplicate rows; one open copy
+can then make a completed copy visible.
+
+Correct: retain the first row for each ID before deriving visibility, hierarchy,
+counts, or review data, while leaving the persisted snapshot untouched.
+
+Wrong: throw on a retried add after the server committed it but the client lost
+the response; the pending queue can never converge.
+
+Correct: return the current snapshot unchanged and acknowledge the retried
+operation so offline synchronization converges.
+
+## Scenario: Atomic Desktop Local Mirror Slots
+
+### 1. Scope / Trigger
+
+Use this contract for Electron main-process reads and writes of the remote-state
+recovery mirror.
+
+### 2. Signatures
+
+```ts
+readLocalMirrorFiles(): Promise<LocalMirrorFileSlots>
+writeLocalMirrorFile(request: WriteLocalMirrorFileRequest): Promise<LocalMirrorWriteResult>
+getLocalMirrorDir(): string
+```
+
+IPC channels: `todo:read-local-mirror` and `todo:write-local-mirror`.
+
+### 3. Contracts
+
+* `getLocalMirrorDir()` resolves under Electron's Documents directory as
+  `Markdown TodoList Backup`. File names are exactly `latest.json` and
+  `previous.json`.
+* A write accepts at most 64 MiB of UTF-8 JSON, requires the versioned envelope
+  fields, and recursively rejects credential-like keys. Renderer checksum and
+  snapshot validation remains mandatory when reading recovery data.
+* Serialize all writes in one process queue. Write each target to a random
+  same-directory temporary file and rename it over the destination; always
+  attempt temporary-file cleanup.
+* When `previousContent` is supplied, replace previous before latest. Missing
+  files read as `null`; other filesystem errors propagate through `withErrors`.
+* Mirror failures are isolated from Markdown files, registry data, HTTP sync,
+  and pending-operation acknowledgement.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected behavior |
+|------|-------------------|
+| Directory is missing | Read both slots as `null`; first valid write creates it |
+| Latest exists, previous is missing | Return latest and `previous: null` |
+| Envelope exceeds 64 MiB | Reject with `INVALID_LOCAL_MIRROR` |
+| JSON contains `accessKey` at any depth | Reject without touching either slot |
+| Rename succeeds | Destination is complete and no temporary file remains |
+| Rename or disk write fails | Propagate the error and attempt temporary cleanup |
+
+### 5. Good/Base/Bad Cases
+
+* Good: validate both requested contents, rotate previous, then atomically
+  replace latest through the serialized queue.
+* Base: reading an untouched installation returns two null slots and its path.
+* Bad: write directly to latest, accept credentials, or use the Markdown todo
+  writer for this JSON sidecar.
+
+### 6. Tests Required
+
+* `src/main/localMirrorFiles.test.ts` asserts first write, previous rotation,
+  missing-file reads, nested credential rejection, malformed JSON rejection,
+  size limits, and no leftover `.tmp` files.
+* IPC/preload typecheck must prove both optional `TodoApi` methods share the
+  exact types from `src/shared/todoTypes.ts`.
+
+### 7. Wrong vs Correct
+
+Wrong: truncate `latest.json` and stream new JSON into the same path; a crash can
+destroy the only current mirror.
+
+Correct: write and close a same-directory temporary file, then rename it over
+the destination after validation.

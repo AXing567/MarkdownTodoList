@@ -87,6 +87,14 @@ After implementation:
 - [ ] Tested with edge cases (null, empty, invalid)
 - [ ] Verified error handling at each boundary
 - [ ] Checked data survives round-trip
+- [ ] For schedulers/materializers, asserted the user-visible item count as well
+      as key uniqueness; an idempotent algorithm can still create too many
+      distinct future records
+- [ ] When reconciliation can remove records, propagated removals through file
+      rewriting, snapshot changed detection, version increments, broadcasts,
+      and stale platform-side notification cleanup
+- [ ] Kept orthogonal UI controls independent: choosing a date field must not
+      silently override the completed-item visibility preference
 
 ---
 

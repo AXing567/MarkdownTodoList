@@ -10,16 +10,34 @@ Use this spec for renderer state decisions.
 * Treat Markdown files and the registry as the source of truth.
 * After mutations, refresh summaries and replace the active document with the
   IPC response.
+* Treat the first todo with a given ID as the canonical renderer record. Before
+  replacing the active document, remove later duplicate-ID rows in memory only.
+  Apply the same guard inside hierarchy filtering, search, ordering, and review
+  summaries. Never write this display normalization back to remote storage.
 * Derived values such as visible todos and completion counts can use `useMemo`.
 * Per-parent completed-subtask visibility is renderer-only session state. Pass
   expanded parent IDs to `filterTodoHierarchy`; do not persist or sync this
   display preference. The global completed toggle reveals every matching
   completed todo, while a parent expansion reveals only that parent's completed
   children and continues to respect the active date filter.
+* The active date-filter field is renderer-only session state and defaults to
+  `completedAt`. The `all` range applies no date restriction, so the default
+  view still shows normal incomplete todos. The global completed-visibility
+  toggle applies to both date fields; only the bounded completion animation or
+  required ancestor context may temporarily reveal a completed row.
 * Current-list search is also renderer-only session state. A non-empty query
   uses `searchTodoHierarchy` instead of date/completion filtering, includes
   completed matches, and adds only ancestor context for matching children.
   Search results must not enable drag reorder because they are a partial view.
+* Shortcut settings are durable device-local UI state under
+  `markdown-todolist.shortcuts.v2`. Validate and write the complete settings
+  object before replacing React state; malformed v2 storage may migrate a valid
+  `markdown-todolist.shortcuts.v1` value, otherwise it falls back to defaults.
+  Shortcut state never affects TodoList persistence or remote sync.
+* Remote state is also mirrored to a credential-free device-local two-slot file.
+  Persist browser storage synchronously, then schedule mirror I/O without
+  blocking sync. Mirror initialization and recovery must finish before the first
+  mirror write, and `waitForLocalMirrorIdle()` must wait for both phases.
 
 ## Validation & Error Matrix
 
@@ -31,6 +49,7 @@ Use this spec for renderer state decisions.
 | No lists | Show an empty state |
 | Global completed items hidden, one parent expanded | Show completed children only for that parent |
 | Search child text while date/completion filters hide it | Show the child and its parent context |
+| Completion-date mode while completed items are hidden | Hide completed matches except during the bounded completion animation or as ancestor context |
 | Search has no matches | Show a per-priority no-match empty state and `0` results |
 | No visible todos | Show `暂无待办` in the priority column |
 
@@ -78,6 +97,21 @@ Registry key: `markdown-todolist.reminder-registry.v1`.
   sync change, and successful mutation. Do not schedule from optimistic state.
 * The registry maps `${listId}:${todoId}` to a stable notification ID and the
   signature `${dueDate}:${offsetDays}:${time}`.
+* A weekly interval-1 series also owns one stable repeating registry row per
+  selected weekday: `${listId}:series:${seriesId}:${weekday}`. Its signature
+  includes reminder settings, timezone, and the current target occurrence ID so
+  notification taps follow the active incomplete occurrence.
+* A repeating registry row requires an incomplete, non-skipped target for the
+  same weekday. If no such target exists, cancel the old repeating notification
+  instead of falling back to another weekday or a completed occurrence.
+* Android schedules each selected weekday independently with Capacitor's
+  calendar matching. Reminder time is interpreted as device-local wall-clock
+  time; the stored timezone participates in change detection but does not
+  convert the user's calendar rule across timezones.
+* An upcoming `skippedDates` exception cancels that weekday's repeating
+  notification and uses one-off notifications for materialized non-skipped
+  occurrences. After the exception passes, reconciliation restores the weekly
+  notification and cancels covered one-off rows to prevent duplicate delivery.
 * A matching future signature is scheduled only when the OS pending list lost
   it. A changed signature cancels the old notification before scheduling.
 * A past occurrence catches up once, two seconds after reconciliation. Keeping
@@ -101,6 +135,10 @@ Registry key: `markdown-todolist.reminder-registry.v1`.
 | Signature changed | Cancel old ID, schedule new occurrence, replace registry entry |
 | Occurrence is already past | Schedule one catch-up and retain its signature |
 | Todo completed or deleted | Cancel and remove its registry entry |
+| Wednesday and Friday are selected | Keep two independent repeating notification rows |
+| Friday occurrence is skipped | Cancel Friday repeat, retain Wednesday, and schedule valid Friday one-offs |
+| Skipped Friday passes | Restore Friday repeat and cancel its covered one-off notification |
+| Notification target occurrence changes | Reschedule so the tap targets the active occurrence |
 | Registry JSON is malformed | Treat it as empty and rebuild from persisted documents |
 
 ### 5. Good/Base/Bad Cases
@@ -115,7 +153,8 @@ Registry key: `markdown-todolist.reminder-registry.v1`.
 
 * `src/renderer/src/reminderScheduler.test.ts`: future scheduling, stable IDs,
   missing-pending recovery, rescheduling, cancellation, catch-up deduplication,
-  malformed registry recovery, non-overlapping queued reconciliations, and the
+  malformed registry recovery, independent weekday repeats, skipped-date
+  one-off fallback/restoration, non-overlapping queued reconciliations, and the
   persist-before-permission ordering with non-fatal delivery failures.
 * `src/shared/reminder.test.ts`: local wall-clock calculation and signatures.
 * Manual Android verification: permission grant/deny, notification while the

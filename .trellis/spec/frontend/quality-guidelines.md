@@ -26,3 +26,69 @@ npm run build
 * Are optional `TodoApi` methods invoked through their owning API object instead
   of being detached into standalone function variables? Remote API methods rely
   on their class instance `this` binding.
+
+## Scenario: Windows Executable Icon Packaging
+
+### Scope / Trigger
+
+Use this contract when changing the Windows app icon or portable build settings.
+
+### Contracts
+
+* `src/renderer/public/icon.svg` is the matching scalable PWA mark.
+* `build/icon.png` is the 512px Windows master with transparent corners.
+* `npm run icons:generate` validates the PNG and writes `build/icon.ico` with
+  16, 24, 32, 48, 64, 128, and 256px PNG-compressed layers.
+* `build.win.icon` points to `build/icon.ico` so portable targets use the mark.
+* Keep `build.win.signAndEditExecutable` disabled. The Windows-only
+  `scripts/after-pack.cjs` hook applies the icon to the unpacked app with the
+  `rcedit.exe` already installed through Electron Builder's dependency tree.
+* Keep locale trimming, normal compression, and `portable.useZip` unchanged so
+  icon work does not regress the existing portable startup optimization.
+* Release artifacts stay under ignored `release/`; source PNG/ICO assets and
+  generation hooks are versioned.
+
+### Validation Matrix
+
+| Check | Expected result |
+|-------|-----------------|
+| Run `npm run icons:generate` | Transparent 512px PNG validates and seven ICO sizes are reported |
+| Build `electron-builder --dir` | `afterPack` exits successfully without downloading `winCodeSign` |
+| Extract the unpacked EXE icon | The custom checklist mark is returned |
+| Build and inspect the portable EXE | The outer executable also exposes the custom mark |
+| Launch with isolated user data | Window opens and warm startup remains near the prior baseline |
+
+### Good / Bad Cases
+
+Good: use the tracked master PNG, generated multi-size ICO, and local `rcedit`
+hook so Explorer and taskbar icons remain crisp without network-dependent tools.
+
+Bad: enable `signAndEditExecutable` solely for the icon, rely on Electron's
+default icon, or ship a single low-resolution ICO frame.
+
+### Tests Required
+
+* Parse the ICO directory and assert all seven configured sizes.
+* Extract the associated icon from both unpacked and portable EXEs.
+* Launch the portable artifact with an isolated `--user-data-dir` and record
+  cold and warm window-visible timing.
+
+## Scenario: Multi-Weekday Recurrence Release
+
+### Required Verification
+
+* Run lint, typecheck, the complete test suite, and the production build.
+* Use only an isolated protocol-6 server and synthetic lists for UI QA. Verify
+  Wednesday/Friday materialization, independent completion, delete-this,
+  stop-series, and persistence after refresh.
+* At 390px, assert no document overflow and seven weekday controls measuring at
+  least 42 by 42px. Capture desktop and mobile screenshots.
+* Verify Android creates one weekly notification per selected weekday, falls
+  back to one-off notifications around skipped dates, and removes those
+  one-offs when the repeating schedule resumes.
+* Inspect Windows and Android artifact versions, signatures, sizes, and SHA-256
+  hashes. Smoke-launch the portable executable with isolated user data.
+* Before VPS deployment, copy the production snapshot and adjacent `backups/`
+  directory without reading their contents. After restart, query only `/health`
+  and `/api/capabilities` and require protocol 6 plus
+  `multiWeekdayRecurrence: true`.
