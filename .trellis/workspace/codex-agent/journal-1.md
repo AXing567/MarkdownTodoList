@@ -85,7 +85,13 @@ Committed the 0.7.5 client/server release and executable specs, verified the new
 
 ### Main Changes
 
-(Add details)
+- Released the 0.7.5 desktop, Android, and protocol-6 sync changes.
+- Captured executable backend/frontend contracts for local mirrors, durable
+  operation receipts, HTTPS/WSS recovery, recurrence, and reminders.
+- Migrated the sync service to a protected HTTPS/WSS endpoint without changing
+  any co-hosted services.
+- Archived completed 0.7.5 and legacy tasks and published GitHub tag/release
+  `v0.7.5` with Windows and Android artifacts.
 
 ### Git Commits
 
@@ -95,10 +101,18 @@ Committed the 0.7.5 client/server release and executable specs, verified the new
 | `b21b8a7` | (see git log) |
 | `8fd5867` | (see git log) |
 | `435bd8d` | (see git log) |
+| `372d662` | (see git log) |
 
 ### Testing
 
-- [OK] (Add test results)
+- `npm run lint`: passed.
+- `npm run typecheck`: passed.
+- `npm test`: 19 files and 194 tests passed.
+- `npm run build`: passed.
+- `npm run verify:sync-server`: restart replay retained exactly one synthetic todo.
+- Windows portable 0.7.5 and Android APK artifacts were built and hashed.
+- HTTPS health, authenticated snapshot, public WSS, and co-hosted services were
+  verified without mutating production todo data.
 
 ### Status
 

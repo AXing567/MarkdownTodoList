@@ -21,6 +21,7 @@ import {
   reconcileScheduledRecurringTodos
 } from "./recurrence";
 import { normalizeTodoReminder } from "./reminder";
+import { cloneRuleReviewRecord, normalizeRuleReviewRecord, normalizeRuleReviewRecords } from "./ruleReview";
 
 type ApplySyncOperationOptions = {
   tolerateMissingDelete?: boolean;
@@ -36,6 +37,7 @@ export type SyncModelErrorCode =
   | "INVALID_REVIEW_DATE"
   | "INVALID_RECURRENCE"
   | "INVALID_REMINDER"
+  | "INVALID_RULE_REVIEW"
   | "INVALID_TODO_MOVE"
   | "IDEMPOTENCY_CONFLICT"
   | "BACKUP_NOT_FOUND"
@@ -52,7 +54,7 @@ export class SyncModelError extends Error {
 }
 
 export function createEmptySnapshot(): SyncServerSnapshot {
-  return { version: 0, lists: [] };
+  return { version: 0, lists: [], ruleReviews: [] };
 }
 
 export function applySyncOperation(
@@ -63,6 +65,11 @@ export function applySyncOperation(
   const timestamp = operation.createdAt || new Date().toISOString();
   const version = snapshot.version + 1;
   const lists = snapshot.lists.map(cloneList);
+  const normalizedRuleReviews = normalizeRuleReviewRecords(snapshot.ruleReviews);
+  if (!normalizedRuleReviews) {
+    throw new SyncModelError("INVALID_RULE_REVIEW", "数据复盘记录无效");
+  }
+  let ruleReviews = normalizedRuleReviews.map(cloneRuleReviewRecord);
 
   switch (operation.type) {
     case "createList": {
@@ -84,7 +91,7 @@ export function applySyncOperation(
       if (nextLists.length === lists.length) {
         throw new SyncModelError("LIST_NOT_FOUND", "TodoList 不存在");
       }
-      return { version, lists: nextLists };
+      return { version, lists: nextLists, ruleReviews };
     }
     case "addTodo": {
       const list = requireList(lists, operation.payload.listId);
@@ -355,6 +362,7 @@ export function applySyncOperation(
       );
       const review = {
         id: operation.payload.reviewId,
+        kind: "ai" as const,
         startDate: startDate <= endDate ? startDate : endDate,
         endDate: startDate <= endDate ? endDate : startDate,
         content,
@@ -366,6 +374,17 @@ export function applySyncOperation(
         ...(list.reviews ?? []).filter((item) => item.id !== review.id)
       ];
       touchList(list, timestamp, version);
+      break;
+    }
+    case "saveRuleReview": {
+      const review = normalizeRuleReviewRecord(operation.payload);
+      if (!review) {
+        throw new SyncModelError("INVALID_RULE_REVIEW", "数据复盘记录无效");
+      }
+      ruleReviews = [
+        cloneRuleReviewRecord(review),
+        ...ruleReviews.filter((item) => item.id !== review.id)
+      ];
       break;
     }
     case "importMarkdown": {
@@ -399,7 +418,7 @@ export function applySyncOperation(
     }
   }
 
-  return { version, lists };
+  return { version, lists, ruleReviews };
 }
 
 export function applySyncOperations(
@@ -419,6 +438,11 @@ export function reconcileScheduledRecurringSnapshot(
 ): SyncServerSnapshot {
   const version = snapshot.version + 1;
   const timestamp = now.toISOString();
+  const normalizedRuleReviews = normalizeRuleReviewRecords(snapshot.ruleReviews);
+  if (!normalizedRuleReviews) {
+    throw new SyncModelError("INVALID_RULE_REVIEW", "数据复盘记录无效");
+  }
+  const ruleReviews = normalizedRuleReviews.map(cloneRuleReviewRecord);
   let changed = false;
   const lists = snapshot.lists.map((document) => {
     const list = cloneList(document);
@@ -434,7 +458,7 @@ export function reconcileScheduledRecurringSnapshot(
     touchList(list, timestamp, version);
     return list;
   });
-  return changed ? { version, lists } : snapshot;
+  return changed ? { version, lists, ruleReviews } : snapshot;
 }
 
 export function createSummaryFromDocument(document: TodoListDocument): TodoListSummary {

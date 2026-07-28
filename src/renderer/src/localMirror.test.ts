@@ -22,6 +22,30 @@ describe("local mirror", () => {
     await expect(parseLocalMirrorEnvelope(raw)).resolves.toEqual(envelope);
   });
 
+  it("round-trips rule reviews and normalizes legacy snapshots", async () => {
+    const snapshot = createSnapshot(2);
+    snapshot.ruleReviews = [createRuleReview()];
+    const envelope = await createLocalMirrorEnvelope(snapshot, []);
+    await expect(parseLocalMirrorEnvelope(JSON.stringify(envelope))).resolves.toEqual(envelope);
+
+    const legacySnapshot = { version: 1, lists: snapshot.lists } as SyncServerSnapshot;
+    const legacyEnvelope = await createLocalMirrorEnvelope(legacySnapshot, []);
+    await expect(parseLocalMirrorEnvelope(JSON.stringify(legacyEnvelope))).resolves.toEqual(
+      expect.objectContaining({ snapshot: expect.objectContaining({ ruleReviews: [] }) })
+    );
+  });
+
+  it("rejects checksum-valid malformed rule reviews", async () => {
+    const snapshot = createSnapshot(2);
+    snapshot.ruleReviews = [
+      { ...createRuleReview(), statistics: { ...createRuleReview().statistics, rootCompleted: 2 } }
+    ];
+    const envelope = await createLocalMirrorEnvelope(snapshot, []);
+    await expect(parseLocalMirrorEnvelope(JSON.stringify(envelope))).rejects.toThrow(
+      "本地镜像结构无效"
+    );
+  });
+
   it("rejects a mirror after checksum-protected data is changed", async () => {
     const envelope = await createLocalMirrorEnvelope(createSnapshot(2), []);
     envelope.snapshot.lists[0]!.todos[0]!.text = "Tampered";
@@ -151,7 +175,7 @@ describe("local mirror", () => {
     });
     const coordinator = new LocalMirrorCoordinator(storage);
 
-    coordinator.scheduleWrite({ version: 0, lists: [] }, []);
+    coordinator.scheduleWrite({ version: 0, lists: [], ruleReviews: [] }, []);
     await coordinator.waitForIdle();
 
     expect(storage.writes).toHaveLength(0);
@@ -179,6 +203,7 @@ describe("local mirror", () => {
 function createSnapshot(version: number): SyncServerSnapshot {
   return {
     version,
+    ruleReviews: [],
     lists: [
       {
         id: "list-1",
@@ -199,6 +224,30 @@ function createSnapshot(version: number): SyncServerSnapshot {
         ]
       }
     ]
+  };
+}
+
+function createRuleReview() {
+  return {
+    id: "rule:daily:2026-07-27",
+    kind: "rule" as const,
+    date: "2026-07-27",
+    content: "复盘",
+    statistics: {
+      completed: 1,
+      rootCompleted: 1,
+      childCompleted: 0,
+      created: 1,
+      due: 0,
+      overdue: 0,
+      open: 0,
+      onTimeCompleted: 1,
+      lateCompleted: 0,
+      legacyCompletedWithoutDate: 0,
+      completedByPriority: { P0: 1, P1: 0, P2: 0 }
+    },
+    ruleVersion: 1,
+    generatedAt: "2026-07-27T12:00:00.000Z"
   };
 }
 

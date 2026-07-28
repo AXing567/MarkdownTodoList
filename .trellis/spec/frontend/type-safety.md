@@ -478,6 +478,100 @@ acknowledgement.
 Correct: keep mirror I/O best effort and expose failures through diagnostics
 without changing sync durability semantics.
 
+## Scenario: System Rule Review Contract
+
+### 1. Scope / Trigger
+
+Use this contract when calculating, displaying, saving, or synchronizing a
+deterministic daily review across every TodoList.
+
+### 2. Signatures
+
+```ts
+type RuleReviewStatistics = {
+  completed: number;
+  rootCompleted: number;
+  childCompleted: number;
+  created: number;
+  due: number;
+  overdue: number;
+  open: number;
+  onTimeCompleted: number;
+  lateCompleted: number;
+  legacyCompletedWithoutDate: number;
+  completedByPriority: Record<Priority, number>;
+};
+
+type RuleReviewRecord = {
+  id: string;
+  kind: "rule";
+  date: string;
+  content: string;
+  statistics: RuleReviewStatistics;
+  ruleVersion: number;
+  generatedAt: string;
+};
+```
+
+`TodoApi.listRuleReviews()` and `TodoApi.saveRuleReview()` own persistence.
+Remote writes require protocol 7 plus `features.ruleBasedReviews`.
+
+### 3. Contracts
+
+* Preview reads every summary/document and deduplicates by `${listId}:${todoId}`.
+  It has no write side effect.
+* Completion belongs to a local calendar day through valid `completedAt`.
+  Legacy completed todos without it are excluded and reported separately.
+* Total completion includes roots and children; their sum and P0/P1/P2 sum must
+  each equal `completed`. On-time plus late completion must also equal it.
+* The selected local date creates stable ID `rule:daily:${date}`. UTC must not
+  determine this ID.
+* A client needs a cached or freshly fetched positive protocol-7 capability
+  before queueing. Cached support permits offline optimistic save and replay.
+* Legacy snapshots/mirrors missing `ruleReviews` normalize to `[]`; malformed
+  present records reject the payload.
+* Existing list-level AI records normalize to `kind: "ai"`; prompt and content
+  remain unchanged, and API keys never enter either review record type.
+* `RuleReviewRecord.content` is at most 65,536 characters. The shared normalizer
+  enforces the same limit for local saves, remote operations, snapshots, mirrors,
+  and backups before the record crosses a persistence boundary.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected behavior |
+|------|-------------------|
+| Invalid/impossible date | Reject preview/save |
+| No lists | Show and allow a zero-valued review |
+| Duplicate ID in two lists | Count both |
+| Duplicate ID inside one list | Count once |
+| Same date saved again | Update one history record |
+| Protocol 6 or false feature | Reject with zero new pending operations |
+| Cached protocol 7 while offline | Keep one optimistic pending operation |
+| Malformed server response | Keep pending operation and report invalid response |
+| Content exceeds 65,536 characters | Reject before creating a pending operation |
+
+### 5. Good/Base/Bad Cases
+
+* Good: automatic read-only preview followed by explicit Save/Update.
+* Base: an old AI review remains list-level and an old snapshot has no rule history.
+* Bad: generate IDs with `toISOString().slice(0, 10)` or infer saved history from prose.
+
+### 6. Tests Required
+
+* `ruleReview.test.ts`: metrics, hierarchy, priority, local dates, legacy data,
+  deterministic prose, zero state, and list-scoped deduplication.
+* `remoteTodoApi.test.ts`: protocol 7, protocol 6 rejection, cached offline save,
+  response replay, and history reads.
+* `localMirror.test.ts`: new round trip, legacy normalization, malformed rejection.
+* UI verification covers desktop and 390px, Save/Update labels, history selection,
+  no-list state, and no write from preview.
+
+### 7. Wrong vs Correct
+
+Wrong: calculate from only `activeList.todos` and call the AI `saveReview` API.
+
+Correct: aggregate every document and persist through the system rule-review API.
+
 ## Tests Required
 
 When shared types or priority values change, update Markdown tests and check all

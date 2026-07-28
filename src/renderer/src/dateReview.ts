@@ -2,8 +2,22 @@ import type { TodoItem } from "../../shared/todoTypes";
 
 export type TodoDateFilter = "all" | "today" | "week" | "month" | "custom";
 export type TodoDateFilterField = "completedAt" | "createdAt";
+export type TodoDueDateState =
+  | "none"
+  | "future"
+  | "imminent"
+  | "today"
+  | "overdue"
+  | "completed";
+
+export type TodoDueDatePresentation = {
+  state: TodoDueDateState;
+  label: string;
+  daysFromToday: number | null;
+};
 
 export const DEFAULT_TODO_DATE_FILTER_FIELD: TodoDateFilterField = "completedAt";
+export const TODO_DUE_IMMINENT_DAYS = 3;
 
 export type ReviewDateRange = {
   start: string;
@@ -53,6 +67,50 @@ export function getTodoDateKey(value?: string): string | null {
   return Number.isNaN(date.getTime()) ? null : getTodayDateKey(date);
 }
 
+export function getTodoDueDatePresentation(
+  todo: Pick<TodoItem, "completed" | "dueDate">,
+  today = getTodayDateKey()
+): TodoDueDatePresentation {
+  const dueDate = getTodoDateKey(todo.dueDate);
+  const todayDate = getTodoDateKey(today);
+  if (!dueDate || !todayDate) {
+    return { state: "none", label: "", daysFromToday: null };
+  }
+
+  const daysFromToday = getCalendarDayNumber(dueDate) - getCalendarDayNumber(todayDate);
+  const dateLabel = formatDueDateLabel(dueDate, todayDate);
+  if (todo.completed) {
+    return { state: "completed", label: `截止 ${dateLabel}`, daysFromToday };
+  }
+  if (daysFromToday < 0) {
+    return {
+      state: "overdue",
+      label: `已逾期 ${Math.abs(daysFromToday)} 天 · ${dateLabel}`,
+      daysFromToday
+    };
+  }
+  if (daysFromToday === 0) {
+    return { state: "today", label: `今天截止 · ${dateLabel}`, daysFromToday };
+  }
+  if (daysFromToday <= TODO_DUE_IMMINENT_DAYS) {
+    return {
+      state: "imminent",
+      label:
+        daysFromToday === 1
+          ? `明天截止 · ${dateLabel}`
+          : `剩 ${daysFromToday} 天 · ${dateLabel}`,
+      daysFromToday
+    };
+  }
+  return { state: "future", label: `截止 ${dateLabel}`, daysFromToday };
+}
+
+export function getMillisecondsUntilNextLocalDay(now = new Date()): number {
+  const nextDay = new Date(now.getTime());
+  nextDay.setHours(24, 0, 0, 0);
+  return Math.max(1, nextDay.getTime() - now.getTime());
+}
+
 export function matchesDateFilter(
   todo: TodoItem,
   dateField: TodoDateFilterField,
@@ -95,10 +153,10 @@ export function filterTodoHierarchy(
     start: getTodayDateKey(),
     end: getTodayDateKey()
   },
-  expandedCompletedParentIds: ReadonlySet<string> = new Set()
+  expandedCompletedParentIds: ReadonlySet<string> = new Set(),
+  today = getTodayDateKey()
 ): TodoItem[] {
   const uniqueTodos = deduplicateTodosById(todos);
-  const today = getTodayDateKey();
   const matchingIds = new Set(
     uniqueTodos
       .filter(
@@ -242,4 +300,21 @@ function getWeekRange(dateKey: string): ReviewDateRange {
   const start = getTodayDateKey(date);
   date.setDate(date.getDate() + 6);
   return { start, end: getTodayDateKey(date) };
+}
+
+function getCalendarDayNumber(dateKey: string): number {
+  const [yearText, monthText, dayText] = dateKey.split("-");
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  return Math.round(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+function formatDueDateLabel(dateKey: string, todayDate: string): string {
+  const [yearText, monthText, dayText] = dateKey.split("-");
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const yearPrefix = dateKey.slice(0, 4) === todayDate.slice(0, 4) ? "" : `${year}年`;
+  return `${yearPrefix}${month}月${day}日`;
 }

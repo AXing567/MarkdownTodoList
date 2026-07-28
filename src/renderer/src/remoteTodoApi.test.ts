@@ -64,7 +64,7 @@ describe("RemoteTodoApi", () => {
         connected: true,
         clientVersion: APP_VERSION,
         serverVersion: "0.7.0",
-        protocolVersion: 6,
+        protocolVersion: 7,
         lastSyncedAt: expect.any(String)
       })
     );
@@ -443,7 +443,9 @@ describe("RemoteTodoApi", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves multi-weekday series through a protocol 6 server", async () => {
+  it("preserves multi-weekday series through a protocol 7 server", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-16T00:00:00.000Z"));
     const initialSnapshot = createSnapshot(["todo-1"], 1);
     const localStorage = createLocalStorage({
       [storageKey]: JSON.stringify({
@@ -492,6 +494,90 @@ describe("RemoteTodoApi", () => {
       occurrenceDate: "2026-07-17"
     });
     expect(document.todos.some((todo) => todo.dueDate === "2026-07-22")).toBe(true);
+  });
+
+  it("rejects rule review saves against a protocol 6 server before queueing", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot([], 1),
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse({
+        ...createCapabilities(),
+        protocolVersion: 6,
+        features: { ...createCapabilities().features, ruleBasedReviews: false }
+      })
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(api.saveRuleReview(createRuleReviewRequest())).rejects.toThrow(
+      "不支持数据复盘"
+    );
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves one system rule review through a protocol 7 server", async () => {
+    let serverSnapshot = createSnapshot([], 1);
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: serverSnapshot,
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/api/capabilities")) {
+        return createJsonResponse(createCapabilities());
+      }
+      const operations = readOperations({ init: init ?? {}, resolve: () => undefined });
+      serverSnapshot = applySyncOperations(serverSnapshot, operations);
+      return createJsonResponse({
+        acceptedOperationIds: operations.map((operation) => operation.id),
+        snapshot: serverSnapshot
+      });
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(api.saveRuleReview(createRuleReviewRequest())).resolves.toEqual([
+      expect.objectContaining({ id: "rule:daily:2026-07-27", content: "今日复盘" })
+    ]);
+    await settlePromises();
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+    await expect(api.listRuleReviews()).resolves.toHaveLength(1);
+  });
+
+  it("queues a rule review offline only after protocol 7 support was cached", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot([], 1),
+        pendingOperations: [],
+        capabilities: createCapabilities()
+      })
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    const reviews = await api.saveRuleReview(createRuleReviewRequest());
+
+    expect(reviews).toHaveLength(1);
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+    const stored = JSON.parse(localStorage.getItem(storageKey) ?? "{}") as {
+      pendingOperations?: SyncOperation[];
+    };
+    expect(stored.pendingOperations?.[0]?.type).toBe("saveRuleReview");
   });
 
   it("rejects reminder edits before mutation when the server is incompatible", async () => {
@@ -1353,6 +1439,7 @@ function createJsonResponse(
 function createSnapshot(todoIds: string[], version: number): SyncServerSnapshot {
   return {
     version,
+    ruleReviews: [],
     lists: [
       {
         id: "list-1",
@@ -1376,7 +1463,7 @@ function createSnapshot(todoIds: string[], version: number): SyncServerSnapshot 
 
 function createCapabilities() {
   return {
-    protocolVersion: 6,
+    protocolVersion: 7,
     serverVersion: "0.7.0",
     features: {
       nestedTodos: true,
@@ -1384,8 +1471,31 @@ function createCapabilities() {
       recurringTodos: true,
       multiWeekdayRecurrence: true,
       dueDateReminders: true,
-      crossPriorityMoves: true
+      crossPriorityMoves: true,
+      ruleBasedReviews: true
     }
+  };
+}
+
+function createRuleReviewRequest() {
+  return {
+    date: "2026-07-27",
+    content: "今日复盘",
+    statistics: {
+      completed: 1,
+      rootCompleted: 1,
+      childCompleted: 0,
+      created: 1,
+      due: 0,
+      overdue: 0,
+      open: 0,
+      onTimeCompleted: 1,
+      lateCompleted: 0,
+      legacyCompletedWithoutDate: 0,
+      completedByPriority: { P0: 1, P1: 0, P2: 0 }
+    },
+    ruleVersion: 1,
+    generatedAt: "2026-07-27T12:00:00.000Z"
   };
 }
 

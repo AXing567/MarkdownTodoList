@@ -9,6 +9,9 @@ export default tseslint.config(
       "out",
       "release",
       "node_modules",
+      ".claude/worktrees",
+      ".codex/worktrees",
+      ".trellis/worktrees",
       "android/app/build",
       "android/app/src/main/assets/public"
     ]
@@ -41,6 +44,9 @@ export default tseslint.config(
     files: ["**/*.{ts,tsx}"],
     languageOptions: {
       ecmaVersion: 2022,
+      parserOptions: {
+        tsconfigRootDir: import.meta.dirname
+      },
       globals: {
         ...globals.browser,
         ...globals.node

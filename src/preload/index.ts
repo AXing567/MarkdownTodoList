@@ -5,6 +5,7 @@ import type {
   DeleteTodoRequest,
   MoveTodoRequest,
   ReorderTodoRequest,
+  SaveRuleReviewRequest,
   SaveMarkdownToLocalRequest,
   SaveTodoReviewRequest,
   TodoApi,
@@ -26,6 +27,9 @@ const todoApi: TodoApi = {
   reorderTodo: (request: ReorderTodoRequest) => ipcRenderer.invoke("todo:reorder", request),
   moveTodo: (request: MoveTodoRequest) => ipcRenderer.invoke("todo:move", request),
   saveReview: (request: SaveTodoReviewRequest) => ipcRenderer.invoke("todo:save-review", request),
+  listRuleReviews: () => ipcRenderer.invoke("todo:list-rule-reviews"),
+  saveRuleReview: (request: SaveRuleReviewRequest) =>
+    ipcRenderer.invoke("todo:save-rule-review", request),
   removeTodoList: (listId: string) => ipcRenderer.invoke("todo:remove", listId),
   revealFile: (listId: string) => ipcRenderer.invoke("todo:reveal", listId),
   importMarkdown: (request: SaveMarkdownToLocalRequest) =>

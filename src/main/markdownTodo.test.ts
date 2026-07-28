@@ -243,6 +243,7 @@ describe("markdownTodo", () => {
     const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
     const review = {
       id: "review-1",
+      kind: "ai" as const,
       startDate: "2026-07-01",
       endDate: "2026-07-13",
       content: "Review result",

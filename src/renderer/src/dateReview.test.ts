@@ -5,6 +5,8 @@ import {
   deduplicateTodosById,
   DEFAULT_TODO_DATE_FILTER_FIELD,
   filterTodoHierarchy,
+  getMillisecondsUntilNextLocalDay,
+  getTodoDueDatePresentation,
   matchesDateFilter,
   searchTodoHierarchy
 } from "./dateReview";
@@ -18,6 +20,46 @@ const todos: TodoItem[] = [
 describe("dateReview", () => {
   it("defaults the UI filter field to completion date", () => {
     expect(DEFAULT_TODO_DATE_FILTER_FIELD).toBe("completedAt");
+  });
+
+  it("formats due dates across neutral, imminent, today, overdue, and completed states", () => {
+    const today = "2026-07-27";
+
+    expect(getTodoDueDatePresentation({ completed: false }, today)).toEqual({
+      state: "none",
+      label: "",
+      daysFromToday: null
+    });
+    expect(
+      getTodoDueDatePresentation({ completed: false, dueDate: "2026-08-08" }, today)
+    ).toMatchObject({ state: "future", label: "截止 8月8日", daysFromToday: 12 });
+    expect(
+      getTodoDueDatePresentation({ completed: false, dueDate: "2026-07-30" }, today)
+    ).toMatchObject({ state: "imminent", label: "剩 3 天 · 7月30日", daysFromToday: 3 });
+    expect(
+      getTodoDueDatePresentation({ completed: false, dueDate: "2026-07-28" }, today)
+    ).toMatchObject({ state: "imminent", label: "明天截止 · 7月28日", daysFromToday: 1 });
+    expect(
+      getTodoDueDatePresentation({ completed: false, dueDate: today }, today)
+    ).toMatchObject({ state: "today", label: "今天截止 · 7月27日", daysFromToday: 0 });
+    expect(
+      getTodoDueDatePresentation({ completed: false, dueDate: "2026-07-24" }, today)
+    ).toMatchObject({ state: "overdue", label: "已逾期 3 天 · 7月24日", daysFromToday: -3 });
+    expect(
+      getTodoDueDatePresentation({ completed: true, dueDate: "2026-07-24" }, today)
+    ).toMatchObject({ state: "completed", label: "截止 7月24日", daysFromToday: -3 });
+  });
+
+  it("keeps calendar-day wording stable across year boundaries and local midnight", () => {
+    expect(
+      getTodoDueDatePresentation(
+        { completed: false, dueDate: "2027-01-01" },
+        "2026-12-29"
+      )
+    ).toMatchObject({ state: "imminent", label: "剩 3 天 · 2027年1月1日" });
+    expect(getMillisecondsUntilNextLocalDay(new Date(2026, 6, 27, 23, 59, 30))).toBe(
+      30_000
+    );
   });
 
   it("matches creation dates for today, week, month, and custom filters", () => {

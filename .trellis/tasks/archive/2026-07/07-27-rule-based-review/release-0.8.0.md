@@ -6,6 +6,7 @@
 - Added protocol 7 rule-review synchronization, offline replay, mirrors, and backups.
 - Improved due-date visibility with dedicated labels, countdown states, and urgency markers.
 - Added local-midnight and foreground refresh for date-sensitive presentation.
+- Hardened snapshot shape validation and bounded rule-review content and store sizes.
 
 ## Version
 
@@ -16,21 +17,24 @@
 ## Verification
 
 - `npm run lint`: passed.
-- `npm test`: 22 files and 213 tests passed.
+- `npm test`: 22 files and 217 tests passed.
 - `npm run build`: passed, including all TypeScript projects.
 - `npm run verify:sync-server`: passed protocol-7 restart and replay verification.
 - `npm run dist`: passed with the configured multi-size Windows icon.
 - Portable smoke launch created a window using an isolated user-data directory.
 - `npm run android:sync` and `npm run android:build`: passed.
-- Android package metadata and debug signature verification passed.
+- Android package metadata reports versionCode 17 and versionName 0.8.0.
+- `apksigner` verified the APK Signature Scheme v2 signature with one Android
+  debug signer (certificate SHA-256
+  `172835868E10808250528687E9E763135BD4AB2A93C4D84FD59CBEF67444842E`).
 
 ## Artifact
 
 | File | Bytes | SHA-256 |
 |------|------:|---------|
-| `release/Markdown TodoList 0.8.0.exe` | 137041595 | `2F6A7B748A55173B2A11CCD83CED1C2265A447F0ED61F3F390E1CCFB444300DF` |
-| `release/MarkdownTodoList-android-debug-0.8.0.apk` | 4584815 | `0EED1412413705049BAAEB011413ABF59FE328AF5E0EBFA8606017FE6BAE3360` |
-| `release/MarkdownTodoList-server-vps-0.8.0-20260728-100904.tar.gz` | 22758 | `FCE511A3BB6526D4E6E1A912F2A61BD827F7BCC4D59909775DBE013B88BB3439` |
+| `release/Markdown TodoList 0.8.0.exe` | 137042036 | `B6164C0E2AF7DFBF0F28B4CB3623B5D0339D3E0CB6F70418F6F876A76BDBEB76` |
+| `release/MarkdownTodoList-android-debug-0.8.0.apk` | 4584482 | `9E4FD5CAE667554A9895EC4000B32DA841731E8A4986F8B301310E2A32AD81EE` |
+| `release/MarkdownTodoList-server-vps-0.8.0-20260728-104458.tar.gz` | 23060 | `DF344D74C1604FFA7D1792D58F330C4FDC348828AE733378ECB61627643DF7EF` |
 
 The executable reports file and product version `0.8.0`.
 

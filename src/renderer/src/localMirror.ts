@@ -9,6 +9,7 @@ import type {
   WriteLocalMirrorFileRequest
 } from "../../shared/todoTypes";
 import { canonicalJson } from "../../shared/canonicalJson";
+import { normalizeRuleReviewRecords } from "../../shared/ruleReview";
 
 export type LocalMirrorStorage = {
   readFiles: () => Promise<LocalMirrorFileSlots>;
@@ -46,6 +47,7 @@ const supportedOperationTypes = new Set<SyncOperation["type"]>([
   "reorderTodo",
   "moveTodo",
   "saveReview",
+  "saveRuleReview",
   "importMarkdown"
 ]);
 const forbiddenCredentialKeys = new Set([
@@ -195,6 +197,8 @@ export async function parseLocalMirrorEnvelope(raw: string): Promise<LocalMirror
   if (!isLocalMirrorEnvelope(parsed) || containsCredentialKey(parsed)) {
     throw new Error("本地镜像结构无效");
   }
+  const normalizedSnapshot = normalizeSyncSnapshot(parsed.snapshot);
+  if (!normalizedSnapshot) throw new Error("本地镜像结构无效");
   const payload: LocalMirrorPayload = {
     formatVersion: parsed.formatVersion,
     savedAt: parsed.savedAt,
@@ -204,7 +208,7 @@ export async function parseLocalMirrorEnvelope(raw: string): Promise<LocalMirror
   if ((await createPayloadChecksum(payload)) !== parsed.checksum) {
     throw new Error("本地镜像校验失败");
   }
-  return parsed;
+  return { ...parsed, snapshot: normalizedSnapshot };
 }
 
 export async function selectLocalMirror(
@@ -298,9 +302,13 @@ function isLocalMirrorEnvelope(value: unknown): value is LocalMirrorEnvelope {
 }
 
 export function isValidSyncSnapshot(value: unknown): value is SyncServerSnapshot {
-  if (!value || typeof value !== "object") return false;
+  return normalizeSyncSnapshot(value) !== null;
+}
+
+export function normalizeSyncSnapshot(value: unknown): SyncServerSnapshot | null {
+  if (!value || typeof value !== "object") return null;
   const candidate = value as Partial<SyncServerSnapshot>;
-  return (
+  const valid = (
     typeof candidate.version === "number" &&
     Number.isInteger(candidate.version) &&
     candidate.version >= 0 &&
@@ -325,6 +333,20 @@ export function isValidSyncSnapshot(value: unknown): value is SyncServerSnapshot
       )
     )
   );
+  if (!valid) return null;
+  const ruleReviews = normalizeRuleReviewRecords(candidate.ruleReviews);
+  if (!ruleReviews) return null;
+  return {
+    version: candidate.version as number,
+    lists: (candidate.lists as SyncServerSnapshot["lists"]).map((list) => ({
+      ...list,
+      todos: list.todos.map((todo) => ({ ...todo })),
+      ...(Array.isArray(list.reviews)
+        ? { reviews: list.reviews.map((review) => ({ ...review, kind: "ai" as const })) }
+        : {})
+    })),
+    ruleReviews
+  };
 }
 
 function isSyncOperation(value: unknown): value is SyncOperation {

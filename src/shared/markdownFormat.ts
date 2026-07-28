@@ -351,6 +351,9 @@ function normalizeTodoDateMetadata(metadata: Record<string, unknown>): TodoDateM
 }
 
 function normalizeTodoReviewRecord(review: Record<string, unknown>): TodoReviewRecord {
+  if (review.kind !== undefined && review.kind !== "ai") {
+    throw new Error("INVALID_TODO_REVIEW");
+  }
   const id = normalizeNonEmptyString(review.id);
   const startDate = normalizeDate(review.startDate);
   const endDate = normalizeDate(review.endDate);
@@ -360,7 +363,7 @@ function normalizeTodoReviewRecord(review: Record<string, unknown>): TodoReviewR
   if (!id || !startDate || !endDate || !content || !prompt || !createdAt) {
     throw new Error("INVALID_TODO_REVIEW");
   }
-  return { id, startDate, endDate, content, prompt, createdAt };
+  return { id, kind: "ai", startDate, endDate, content, prompt, createdAt };
 }
 
 function normalizeNonEmptyString(value: unknown): string | undefined {

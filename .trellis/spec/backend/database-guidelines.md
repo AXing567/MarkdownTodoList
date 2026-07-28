@@ -244,6 +244,81 @@ priority section.
 
 Correct: treat any Markdown heading as the end of the current priority section.
 
+## Scenario: System Rule Review Persistence
+
+### 1. Scope / Trigger
+
+Use this contract for deterministic daily reviews that aggregate every list.
+They are system data and must never be attached to an arbitrary TodoList Markdown file.
+
+### 2. Signatures
+
+```ts
+TodoApi.listRuleReviews(): Promise<RuleReviewRecord[]>
+TodoApi.saveRuleReview(request: SaveRuleReviewRequest): Promise<RuleReviewRecord[]>
+SyncServerSnapshot.ruleReviews: RuleReviewRecord[]
+```
+
+Desktop path: `<base>/data/rule-reviews.json`. File root:
+`{ "formatVersion": 1, "reviews": RuleReviewRecord[] }`.
+Remote operation: `saveRuleReview`. Protocol: 7. Capability:
+`features.ruleBasedReviews`.
+
+### 3. Contracts
+
+* Stable IDs use `rule:daily:YYYY-MM-DD`; upsert replaces the same date and
+  prepends it without duplicating history.
+* `src/main/ruleReviewStore.ts` serializes writes and uses same-directory
+  temporary-file rename. Missing means empty; malformed means
+  `INVALID_RULE_REVIEW_STORE` and must not be overwritten.
+* Old snapshots and backups without `ruleReviews` normalize to `[]`. A present
+  malformed collection rejects the containing store, mirror, response, or backup.
+* Rule-review content is limited to 65,536 characters at the shared contract.
+  Desktop persistence also rejects a write that would make the complete store
+  exceed 16 MiB, so a successful save can always be read back.
+* Server store and backup normalization validates every list and todo container
+  before cloning it. Malformed list elements or non-array `todos` reject the
+  snapshot instead of escaping as a shape `TypeError`.
+* Server snapshots, local mirrors, every backup reason, and restore preserve
+  exact structured records. Restore increments the snapshot version and clears
+  operation receipts under the existing restore contract.
+* List-level AI review metadata remains under `# Reviews`; system rule reviews
+  never enter TodoList Markdown.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected behavior |
+|------|-------------------|
+| Desktop file missing | Return `[]` |
+| Desktop JSON malformed | Reject and leave the file unchanged |
+| Same date saved twice | Keep one latest record |
+| Old server snapshot lacks collection | Normalize to `[]` |
+| Malformed statistics or date ID | Reject with `INVALID_RULE_REVIEW` |
+| Content exceeds 65,536 characters | Reject with `INVALID_RULE_REVIEW` before writing or queueing |
+| Saving would exceed the 16 MiB desktop store limit | Reject with `RULE_REVIEW_STORE_FULL` and preserve the old file |
+| Snapshot contains a malformed list or `todos` value | Reject the store or backup without partially normalizing it |
+| Replayed operation ID | Acknowledge without a second record |
+| Backup restore | Preserve the selected backup's exact rule reviews |
+
+### 5. Good/Base/Bad Cases
+
+* Good: one atomic local upsert or one idempotent protocol-7 operation.
+* Base: an old snapshot has lists only and loads with empty rule-review history.
+* Bad: store a global record in one Markdown file or silently replace corrupt JSON.
+
+### 6. Tests Required
+
+* `ruleReviewStore.test.ts`: missing, malformed, size limits, upsert, concurrent writes.
+* `syncModel.test.ts`: validation and stable system upsert.
+* `store.test.ts`: restart, replay, daily backup, and restore preservation.
+* `verify-sync-server.cjs`: one todo and one rule review survive response-loss replay.
+
+### 7. Wrong vs Correct
+
+Wrong: reuse list-level `saveReview` with a made-up `listId` and prompt.
+
+Correct: persist through the dedicated system collection and operation.
+
 ## Scenario: Recurring Todo Persistence And Completion
 
 ### 1. Scope / Trigger

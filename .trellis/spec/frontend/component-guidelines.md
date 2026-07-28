@@ -483,3 +483,86 @@ mirror status.
 
 * Typecheck the optional `SyncStatus` fields and manually verify desktop plus
   390px layouts with a long Windows path and an Android app-data location.
+
+## Scenario: Due Date Visibility
+
+### Scope / Trigger
+
+Use this presentation for todo rows with a valid `dueDate` in
+`src/renderer/src/App.tsx`.
+
+### Signatures
+
+```ts
+type TodoDueDateState =
+  | "none"
+  | "future"
+  | "imminent"
+  | "today"
+  | "overdue"
+  | "completed";
+
+getTodoDueDatePresentation(
+  todo: Pick<TodoItem, "completed" | "dueDate">,
+  today?: string
+): TodoDueDatePresentation
+
+getMillisecondsUntilNextLocalDay(now?: Date): number
+```
+
+The imminent threshold is `TODO_DUE_IMMINENT_DAYS = 3` calendar days.
+
+### Contracts
+
+* Render due information on `.todo-due-date`, directly below the title and
+  outside `.todo-meta-row`. Recurrence, reminder, completion, creation, and
+  subtask information remain in the metadata row.
+* Compare normalized `YYYY-MM-DD` calendar keys. Do not derive the countdown by
+  dividing elapsed local milliseconds, because daylight-saving transitions can
+  change a local day length.
+* More than three days away uses `截止 M月D日`. Three or two days away uses
+  `剩 N 天 · M月D日`; tomorrow uses `明天截止 · M月D日`; today uses
+  `今天截止 · M月D日`; overdue uses `已逾期 N 天 · M月D日`.
+* Include the year in the date label when the due year differs from the current
+  year.
+* Only incomplete imminent, today, and overdue rows receive a three-pixel right
+  edge marker. Use a positioned pseudo-element instead of replacing the todo
+  border or box shadow, so child hierarchy, search, reminder-target, and drag
+  feedback remain independent.
+* Completed todos always use the muted completed due state and never retain an
+  urgency marker, regardless of the original due date.
+* Keep a renderer-local today key. Refresh it at the next local midnight and
+  when the app becomes visible or focused after background suspension. Schedule
+  from the next local midnight each time; do not use a fixed 24-hour interval.
+
+### Validation Matrix
+
+| State | Expected presentation |
+|-------|-----------------------|
+| No or invalid due date | No dedicated due line or edge marker |
+| Due in four or more days | Neutral absolute date, no marker |
+| Due in one through three days | Countdown wording and amber marker |
+| Due today | `今天截止` wording and orange marker |
+| Incomplete and past due | `已逾期 N 天` wording and red marker |
+| Completed with any due date | Muted absolute date and no marker |
+| Child todo is urgent | Keep the left hierarchy border; urgency stays on the right |
+| Search/reminder/drag target is urgent | Preserve both independent visual states |
+| App crosses local midnight in background | Refresh wording and marker after wake |
+| 390px viewport | Date line wraps without document-level horizontal overflow |
+
+### Good / Bad Cases
+
+Good: calculate one reusable semantic state, render text that explains it, and
+use a separate edge marker only for actionable urgency.
+
+Bad: compare raw timestamps, show countdowns for distant dates, keep overdue
+emphasis after completion, or reuse the todo border that already communicates
+search, reminder, hierarchy, and drag states.
+
+### Tests Required
+
+* `dateReview.test.ts` covers every state, the three-day boundary, tomorrow,
+  overdue days, completed precedence, invalid dates, year crossing, and the
+  next-local-midnight delay.
+* Isolated UI verification covers desktop and 390px layouts plus coexistence
+  with completed, child, search, reminder-target, and drag states.

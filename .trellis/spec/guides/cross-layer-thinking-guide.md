@@ -95,6 +95,8 @@ After implementation:
       and stale platform-side notification cleanup
 - [ ] Kept orthogonal UI controls independent: choosing a date field must not
       silently override the completed-item visibility preference
+- [ ] Pinned the wall clock in tests that combine hard-coded calendar dates with
+      recurrence, reminder, retention, or expiration logic
 
 ---
 

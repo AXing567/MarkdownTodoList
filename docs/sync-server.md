@@ -69,9 +69,9 @@ your reverse proxy if you already use one.
 ## API
 
 * `GET /health` does not require authentication and reports the protocol version.
-* `GET /api/capabilities` reports protocol 6 and the `nestedTodos`, `backups`,
+* `GET /api/capabilities` reports protocol 7 and the `nestedTodos`, `backups`,
   `recurringTodos`, `dueDateReminders`, `crossPriorityMoves`, and
-  `multiWeekdayRecurrence` feature flags.
+  `multiWeekdayRecurrence`, and `ruleBasedReviews` feature flags.
 * `GET /api/snapshot` requires `Authorization: Bearer <TODO_ACCESS_KEY>`.
 * `POST /api/operations` requires the same authorization header.
   Each operation ID is a durable idempotency key. The server persists an
@@ -84,6 +84,11 @@ your reverse proxy if you already use one.
   `recurrenceSeries` (`id`, `anchorDate`, and `occurrenceDate`), and deterministic
   occurrence `recurrenceKey` values. Clients reject an older server before
   queueing these fields.
+  Protocol 7 accepts a system-level `saveRuleReview` operation. Its payload is
+  one stable `rule:daily:YYYY-MM-DD` record containing deterministic text,
+  structured statistics, a rule version, and a generated timestamp. Clients
+  require a confirmed `ruleBasedReviews` capability before queueing this
+  operation, so protocol-6 servers cannot silently discard review history.
 * `GET /api/backups` lists backup summaries.
 * `GET /api/backup-policy` reports the effective per-reason retention limits.
 * `GET /api/backups/:backupId` downloads one complete backup record.
@@ -164,6 +169,7 @@ unsynchronized local operations are pending. Keep the backup directory together
 with the data file when moving or restoring a deployment.
 
 The main store file contains both the snapshot and durable operation receipts.
+The snapshot contains list documents plus system-level rule-review history.
 It is replaced through a same-directory temporary file and rename, so deployment
 migrations must preserve the complete data file rather than extracting only its
 snapshot field. Restore intentionally clears old receipts after creating its

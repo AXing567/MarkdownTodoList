@@ -17,6 +17,23 @@ npm run build
 * `any` in TypeScript source.
 * Hidden file-write failures caused by optimistic UI updates.
 
+### Common Mistake: Calendar tests depend on the wall clock
+
+**Symptom**: A recurrence or reminder test passes when written, then fails after
+its hard-coded occurrence dates move into the past.
+
+**Cause**: Production materialization intentionally starts at the current local
+date, but the test fixes expected `YYYY-MM-DD` values without fixing `Date.now()`.
+
+**Fix**: In Vitest, call `vi.useFakeTimers()` and
+`vi.setSystemTime(new Date(<fixed ISO timestamp>))` before invoking code that
+materializes occurrences. The shared `afterEach` must restore real timers.
+
+**Prevention**: Every test that combines hard-coded due or occurrence dates with
+`new Date()`, operation timestamps, or timezone-aware materialization must pin
+the clock and choose a timestamp whose expected horizon is explicit. See
+`src/renderer/src/remoteTodoApi.test.ts` for the protocol-6 round-trip case.
+
 ## Review Checklist
 
 * Does the renderer depend only on shared contracts and preload APIs?

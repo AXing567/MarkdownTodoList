@@ -16,6 +16,13 @@ export function getRegistryPath(): string {
   return join(dataDir, "todolist-registry.json");
 }
 
+export function getRuleReviewsPath(): string {
+  const baseDir = app.isPackaged ? app.getPath("userData") : process.cwd();
+  const dataDir = join(baseDir, "data");
+  mkdirSync(dataDir, { recursive: true });
+  return join(dataDir, "rule-reviews.json");
+}
+
 export function getLocalMirrorDir(): string {
   const mirrorDir = join(app.getPath("documents"), "Markdown TodoList Backup");
   mkdirSync(mirrorDir, { recursive: true });

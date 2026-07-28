@@ -19,6 +19,7 @@ import {
   updateTodo
 } from "./todoService";
 import { readLocalMirrorFiles, writeLocalMirrorFile } from "./localMirrorFiles";
+import { listRuleReviews, saveRuleReview } from "./ruleReviewStore";
 
 export function registerIpcHandlers(): void {
   ipcMain.handle("todo:list", () => withErrors(listTodoLists));
@@ -43,6 +44,10 @@ export function registerIpcHandlers(): void {
   ipcMain.handle("todo:move", (_event, request) => withErrors(() => moveTodo(request)));
   ipcMain.handle("todo:save-review", (_event, request) =>
     withErrors(() => saveReview(request))
+  );
+  ipcMain.handle("todo:list-rule-reviews", () => withErrors(listRuleReviews));
+  ipcMain.handle("todo:save-rule-review", (_event, request) =>
+    withErrors(() => saveRuleReview(request))
   );
   ipcMain.handle("todo:remove", (_event, listId) =>
     withErrors(() => removeTodoList(listId))

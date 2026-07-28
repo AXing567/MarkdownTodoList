@@ -9,11 +9,15 @@ import {
 import { createLocalCompletionTimestamp } from "../../shared/recurrence";
 import { canonicalJson } from "../../shared/canonicalJson";
 import {
-  isValidSyncSnapshot,
   LocalMirrorCoordinator,
+  normalizeSyncSnapshot,
   type LocalMirrorStatus,
   type LocalMirrorStorage
 } from "./localMirror";
+import {
+  cloneRuleReviewRecord,
+  createRuleReviewRecord
+} from "../../shared/ruleReview";
 import {
   APP_VERSION,
   type AddTodoRequest,
@@ -24,6 +28,8 @@ import {
   type ImportMarkdownRequest,
   type MoveTodoRequest,
   type ReorderTodoRequest,
+  type RuleReviewRecord,
+  type SaveRuleReviewRequest,
   type SaveTodoReviewRequest,
   type SyncBackupRecord,
   type SyncBackupPolicy,
@@ -455,6 +461,28 @@ export class RemoteTodoApi implements TodoApi {
     return this.readTodoList(request.listId);
   }
 
+  async listRuleReviews(): Promise<RuleReviewRecord[]> {
+    return this.state.snapshot.ruleReviews.map(cloneRuleReviewRecord);
+  }
+
+  async saveRuleReview(request: SaveRuleReviewRequest): Promise<RuleReviewRecord[]> {
+    let review: RuleReviewRecord;
+    try {
+      review = createRuleReviewRecord(request);
+    } catch {
+      throw new Error(JSON.stringify({ message: "数据复盘记录无效", code: "INVALID_RULE_REVIEW" }));
+    }
+    await this.ensureRuleReviewSupport();
+    const operation: SyncOperation = {
+      id: createClientId("op"),
+      type: "saveRuleReview",
+      createdAt: review.generatedAt,
+      payload: review
+    };
+    await this.applyOperation(operation, false);
+    return this.listRuleReviews();
+  }
+
   async removeTodoList(listId: string): Promise<TodoListSummary[]> {
     const operation: SyncOperation = {
       id: createClientId("op"),
@@ -543,11 +571,13 @@ export class RemoteTodoApi implements TodoApi {
       `/api/backups/${encodeURIComponent(backupId)}/restore`,
       { method: "POST", body: "{}" }
     );
-    this.state.snapshot = result.snapshot;
+    const snapshot = normalizeSyncSnapshot(result.snapshot);
+    if (!snapshot) throw createInvalidRemoteResponseError();
+    this.state.snapshot = snapshot;
     this.markSyncSuccess();
     this.persist();
     this.emitChange();
-    return result;
+    return { ...result, snapshot };
   }
 
   dispose(): void {
@@ -601,9 +631,11 @@ export class RemoteTodoApi implements TodoApi {
 
     const generation = this.connectionGeneration;
     try {
-      const snapshot = await this.request<SyncServerSnapshot>("/api/snapshot", {
+      const response = await this.request<unknown>("/api/snapshot", {
         method: "GET"
       });
+      const snapshot = normalizeSyncSnapshot(response);
+      if (!snapshot) throw createInvalidRemoteResponseError();
       if (generation !== this.connectionGeneration || this.connectionPhase === "disposed") {
         return;
       }
@@ -973,6 +1005,24 @@ export class RemoteTodoApi implements TodoApi {
     throw createCrossPriorityMoveCompatibilityError();
   }
 
+  private async ensureRuleReviewSupport(): Promise<void> {
+    if (this.state.capabilities && supportsRuleBasedReviews(this.state.capabilities)) return;
+    if (this.state.capabilities) throw createRuleReviewCompatibilityError();
+    try {
+      const capabilities = await this.refreshCapabilities();
+      if (supportsRuleBasedReviews(capabilities)) return;
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        error.status !== 404 &&
+        error.code !== "INVALID_REMOTE_RESPONSE"
+      ) {
+        throw error;
+      }
+    }
+    throw createRuleReviewCompatibilityError();
+  }
+
   private markSyncSuccess(): void {
     this.state.lastSyncedAt = new Date().toISOString();
     delete this.state.lastError;
@@ -1255,6 +1305,15 @@ function createCrossPriorityMoveCompatibilityError(): Error {
   );
 }
 
+function createRuleReviewCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧或暂时无法确认能力，不支持数据复盘，请联网升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
 function todoFamilyHasPriority(
   document: TodoListDocument,
   todoId: string,
@@ -1343,6 +1402,10 @@ function supportsCrossPriorityMoves(capabilities: SyncServerCapabilities): boole
   return capabilities.protocolVersion >= 5 && capabilities.features.crossPriorityMoves;
 }
 
+function supportsRuleBasedReviews(capabilities: SyncServerCapabilities): boolean {
+  return capabilities.protocolVersion >= 7 && capabilities.features.ruleBasedReviews;
+}
+
 function normalizeBackupPolicy(value: unknown): SyncBackupPolicy | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Partial<SyncBackupPolicy>;
@@ -1370,11 +1433,9 @@ function parseSyncOperationResponse(
     snapshot?: unknown;
     acceptedOperationIds?: unknown;
   };
-  const snapshot = candidate.snapshot as Partial<SyncServerSnapshot> | undefined;
+  const snapshot = normalizeSyncSnapshot(candidate.snapshot);
   if (
     !snapshot ||
-    typeof snapshot.version !== "number" ||
-    !Array.isArray(snapshot.lists) ||
     !Array.isArray(candidate.acceptedOperationIds)
   ) {
     throw createInvalidRemoteResponseError();
@@ -1396,7 +1457,7 @@ function parseSyncOperationResponse(
   if (acceptedIds.size !== expectedIds.size) throw createInvalidRemoteResponseError();
 
   return {
-    snapshot: snapshot as SyncServerSnapshot,
+    snapshot,
     acceptedOperationIds: [...acceptedIds]
   };
 }
@@ -1420,6 +1481,7 @@ function normalizeCapabilities(value: unknown): SyncServerCapabilities {
       multiWeekdayRecurrence?: unknown;
       dueDateReminders?: unknown;
       crossPriorityMoves?: unknown;
+      ruleBasedReviews?: unknown;
     };
   };
   return {
@@ -1433,7 +1495,8 @@ function normalizeCapabilities(value: unknown): SyncServerCapabilities {
       recurringTodos: candidate?.features?.recurringTodos === true,
       multiWeekdayRecurrence: candidate?.features?.multiWeekdayRecurrence === true,
       dueDateReminders: candidate?.features?.dueDateReminders === true,
-      crossPriorityMoves: candidate?.features?.crossPriorityMoves === true
+      crossPriorityMoves: candidate?.features?.crossPriorityMoves === true,
+      ruleBasedReviews: candidate?.features?.ruleBasedReviews === true
     }
   };
 }
@@ -1504,13 +1567,14 @@ function readStoredState(): StoredRemoteState | null {
 
   try {
     const parsed = JSON.parse(raw) as StoredRemoteState;
+    const snapshot = normalizeSyncSnapshot(parsed.snapshot);
     return {
       config: parsed.config ? normalizeConfig(parsed.config) : null,
       remoteModeEnabled:
         typeof parsed.remoteModeEnabled === "boolean"
           ? parsed.remoteModeEnabled
           : Boolean(parsed.config),
-      snapshot: isValidSyncSnapshot(parsed.snapshot) ? parsed.snapshot : createEmptySnapshot(),
+      snapshot: snapshot ?? createEmptySnapshot(),
       pendingOperations: Array.isArray(parsed.pendingOperations)
         ? parsed.pendingOperations
         : [],

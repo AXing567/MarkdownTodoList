@@ -85,6 +85,7 @@ describe("markdownFormat metadata", () => {
   it("round-trips persisted review records", () => {
     const review = {
       id: "review-1",
+      kind: "ai" as const,
       startDate: "2026-07-01",
       endDate: "2026-07-13",
       content: "做得不错。\n下一步处理逾期事项。",

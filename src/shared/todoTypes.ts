@@ -1,5 +1,5 @@
 export const PRIORITIES = ["P0", "P1", "P2"] as const;
-export const APP_VERSION = "0.7.5";
+export const APP_VERSION = "0.8.0";
 export const TODO_REMINDER_OFFSETS = [0, 1, 3] as const;
 export const TODO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 
@@ -65,11 +65,36 @@ export type TodoListDocument = TodoListSummary & {
 
 export type TodoReviewRecord = {
   id: string;
+  kind: "ai";
   startDate: string;
   endDate: string;
   content: string;
   prompt: string;
   createdAt: string;
+};
+
+export type RuleReviewStatistics = {
+  completed: number;
+  rootCompleted: number;
+  childCompleted: number;
+  created: number;
+  due: number;
+  overdue: number;
+  open: number;
+  onTimeCompleted: number;
+  lateCompleted: number;
+  legacyCompletedWithoutDate: number;
+  completedByPriority: Record<Priority, number>;
+};
+
+export type RuleReviewRecord = {
+  id: string;
+  kind: "rule";
+  date: string;
+  content: string;
+  statistics: RuleReviewStatistics;
+  ruleVersion: number;
+  generatedAt: string;
 };
 
 export type CreateTodoListRequest = {
@@ -135,6 +160,14 @@ export type SaveTodoReviewRequest = {
   content: string;
   prompt: string;
   createdAt?: string;
+};
+
+export type SaveRuleReviewRequest = {
+  date: string;
+  content: string;
+  statistics: RuleReviewStatistics;
+  ruleVersion: number;
+  generatedAt?: string;
 };
 
 export type ImportMarkdownRequest = {
@@ -325,6 +358,13 @@ export type SaveReviewOperation = {
   };
 };
 
+export type SaveRuleReviewOperation = {
+  id: string;
+  type: "saveRuleReview";
+  createdAt: string;
+  payload: RuleReviewRecord;
+};
+
 export type SyncOperation =
   | CreateListOperation
   | RemoveListOperation
@@ -335,6 +375,7 @@ export type SyncOperation =
   | ReorderTodoOperation
   | MoveTodoOperation
   | SaveReviewOperation
+  | SaveRuleReviewOperation
   | ImportMarkdownOperation;
 
 export type SyncOperationRequest = {
@@ -353,6 +394,8 @@ export type TodoApi = {
   reorderTodo: (request: ReorderTodoRequest) => Promise<TodoListDocument>;
   moveTodo: (request: MoveTodoRequest) => Promise<TodoListDocument>;
   saveReview: (request: SaveTodoReviewRequest) => Promise<TodoListDocument>;
+  listRuleReviews: () => Promise<RuleReviewRecord[]>;
+  saveRuleReview: (request: SaveRuleReviewRequest) => Promise<RuleReviewRecord[]>;
   removeTodoList: (listId: string) => Promise<TodoListSummary[]>;
   revealFile: (listId: string) => Promise<void>;
   importMarkdown?: (request: ImportMarkdownRequest) => Promise<TodoListDocument>;
@@ -379,6 +422,7 @@ export type ApiErrorPayload = {
 export type SyncServerSnapshot = {
   version: number;
   lists: TodoListDocument[];
+  ruleReviews: RuleReviewRecord[];
 };
 
 export type SyncServerCapabilities = {
@@ -391,6 +435,7 @@ export type SyncServerCapabilities = {
     multiWeekdayRecurrence: boolean;
     dueDateReminders: boolean;
     crossPriorityMoves: boolean;
+    ruleBasedReviews: boolean;
   };
 };
 

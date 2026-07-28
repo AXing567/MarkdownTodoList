@@ -8,6 +8,7 @@ import {
   SyncModelError
 } from "../shared/syncModel";
 import { canonicalJson } from "../shared/canonicalJson";
+import { cloneRuleReviewRecord, normalizeRuleReviewRecords } from "../shared/ruleReview";
 import {
   DEFAULT_SYNC_BACKUP_RETENTION,
   type SyncBackupPolicy,
@@ -206,6 +207,7 @@ export class TodoStore {
       const version = Math.max(currentSnapshot.version, backup.snapshot.version) + 1;
       const snapshot: SyncServerSnapshot = {
         version,
+        ruleReviews: backup.snapshot.ruleReviews.map(cloneRuleReviewRecord),
         lists: backup.snapshot.lists.map((list) => ({
           ...list,
           updatedAt: restoredAt,
@@ -232,11 +234,10 @@ export class TodoStore {
     try {
       const content = await readFile(this.filePath, "utf8");
       const parsed = JSON.parse(content) as Partial<StoreFile>;
-      if (!isSnapshot(parsed.snapshot)) {
-        return createEmptyStoreFile();
-      }
+      const snapshot = normalizeSnapshot(parsed.snapshot);
+      if (!snapshot) throw new Error("Invalid sync store snapshot");
       return {
-        snapshot: parsed.snapshot,
+        snapshot,
         operationReceipts: normalizeOperationReceipts(parsed.operationReceipts)
       };
     } catch (error) {
@@ -309,11 +310,11 @@ export class TodoStore {
       typeof parsed.createdAt !== "string" ||
       !isBackupReason(parsed.reason) ||
       typeof parsed.snapshotVersion !== "number" ||
-      !isSnapshot(parsed.snapshot)
+      !normalizeSnapshot(parsed.snapshot)
     ) {
       throw new Error("Invalid backup");
     }
-    return parsed as SyncBackupRecord;
+    return { ...(parsed as SyncBackupRecord), snapshot: normalizeSnapshot(parsed.snapshot)! };
   }
 
   private getBackupPath(backupId: string): string {
@@ -393,15 +394,6 @@ function normalizePositiveInteger(value: number | undefined, fallback: number): 
     : fallback;
 }
 
-function isSnapshot(value: unknown): value is SyncServerSnapshot {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-
-  const candidate = value as { version?: unknown; lists?: unknown };
-  return typeof candidate.version === "number" && Array.isArray(candidate.lists);
-}
-
 function isBackupReason(value: unknown): value is SyncBackupReason {
   return value === "pre-write" || value === "daily" || value === "pre-restore";
 }
@@ -409,10 +401,66 @@ function isBackupReason(value: unknown): value is SyncBackupReason {
 function cloneSnapshot(snapshot: SyncServerSnapshot): SyncServerSnapshot {
   return {
     version: snapshot.version,
+    ruleReviews: snapshot.ruleReviews.map(cloneRuleReviewRecord),
     lists: snapshot.lists.map((list) => ({
       ...list,
       todos: list.todos.map((todo) => ({ ...todo })),
       reviews: (list.reviews ?? []).map((review) => ({ ...review }))
     }))
   };
+}
+
+function normalizeSnapshot(value: unknown): SyncServerSnapshot | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Partial<SyncServerSnapshot>;
+  if (
+    typeof candidate.version !== "number" ||
+    !Number.isInteger(candidate.version) ||
+    candidate.version < 0 ||
+    !Array.isArray(candidate.lists) ||
+    !candidate.lists.every(isValidSnapshotList)
+  ) {
+    return null;
+  }
+  const ruleReviews = normalizeRuleReviewRecords(candidate.ruleReviews);
+  if (!ruleReviews) return null;
+  return {
+    version: candidate.version,
+    lists: candidate.lists.map((list) => ({
+      ...list,
+      todos: list.todos.map((todo) => ({ ...todo })),
+      ...(Array.isArray(list.reviews)
+        ? { reviews: list.reviews.map((review) => ({ ...review, kind: "ai" as const })) }
+        : {})
+    })),
+    ruleReviews
+  };
+}
+
+function isValidSnapshotList(value: unknown): value is SyncServerSnapshot["lists"][number] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const list = value as Partial<SyncServerSnapshot["lists"][number]>;
+  return (
+    typeof list.id === "string" &&
+    typeof list.name === "string" &&
+    typeof list.filePath === "string" &&
+    (list.storage === "managed" || list.storage === "external" || list.storage === "remote") &&
+    typeof list.updatedAt === "string" &&
+    (list.version === undefined ||
+      (typeof list.version === "number" && Number.isInteger(list.version))) &&
+    Array.isArray(list.todos) &&
+    list.todos.every(isValidSnapshotTodo) &&
+    (list.reviews === undefined || Array.isArray(list.reviews))
+  );
+}
+
+function isValidSnapshotTodo(value: unknown): value is SyncServerSnapshot["lists"][number]["todos"][number] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const todo = value as Partial<SyncServerSnapshot["lists"][number]["todos"][number]>;
+  return (
+    typeof todo.id === "string" &&
+    (todo.priority === "P0" || todo.priority === "P1" || todo.priority === "P2") &&
+    typeof todo.text === "string" &&
+    typeof todo.completed === "boolean"
+  );
 }

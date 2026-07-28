@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,22 @@ afterEach(async () => {
 });
 
 describe("TodoStore", () => {
+  it.each([
+    { version: 1, lists: [null], ruleReviews: [] },
+    {
+      version: 1,
+      lists: [{ id: "broken", name: "Broken", filePath: "remote://broken", storage: "remote", updatedAt: "2026-07-28T00:00:00.000Z", todos: null }],
+      ruleReviews: []
+    }
+  ])("rejects malformed snapshot lists without throwing a shape TypeError", async (snapshot) => {
+    const filePath = await createTempStorePath();
+    await writeFile(filePath, JSON.stringify({ snapshot, operationReceipts: [] }), "utf8");
+
+    await expect(new TodoStore(filePath).readSnapshot()).rejects.toThrow(
+      "Invalid sync store snapshot"
+    );
+  });
+
   it("periodically materializes scheduled occurrences once", async () => {
     const store = new TodoStore(await createTempStorePath());
     const initial = await store.applyOperations([
@@ -112,6 +128,29 @@ describe("TodoStore", () => {
 
     const reloadedStore = new TodoStore(await reuseLastStorePath());
     await expect(reloadedStore.readSnapshot()).resolves.toEqual(result.snapshot);
+  });
+
+  it("persists, replays, backs up, and restores system rule reviews", async () => {
+    const filePath = await createTempStorePath();
+    const store = new TodoStore(filePath);
+    const operation = createRuleReviewOperation("save-rule-review", "第一版", "12:00:00.000Z");
+    const first = await store.applyOperations([operation]);
+    const replay = await new TodoStore(filePath).applyOperations([operation]);
+
+    expect(first.snapshot.ruleReviews).toEqual([
+      expect.objectContaining({ id: "rule:daily:2026-07-27", content: "第一版" })
+    ]);
+    expect(replay.snapshot).toEqual(first.snapshot);
+
+    const daily = await store.ensureDailyBackup();
+    await store.applyOperations([
+      createRuleReviewOperation("update-rule-review", "第二版", "13:00:00.000Z")
+    ]);
+    const restored = await store.restoreBackup(daily.id);
+    expect(restored.snapshot.ruleReviews).toEqual([
+      expect.objectContaining({ content: "第一版" })
+    ]);
+    await expect(new TodoStore(filePath).readSnapshot()).resolves.toEqual(restored.snapshot);
   });
 
   it("acknowledges an operation replay after restart without rewriting", async () => {
@@ -499,6 +538,36 @@ describe("TodoStore", () => {
     ]);
   });
 });
+
+function createRuleReviewOperation(id: string, content: string, time: string) {
+  const generatedAt = `2026-07-27T${time}`;
+  return {
+    id,
+    type: "saveRuleReview" as const,
+    createdAt: generatedAt,
+    payload: {
+      id: "rule:daily:2026-07-27",
+      kind: "rule" as const,
+      date: "2026-07-27",
+      content,
+      statistics: {
+        completed: 1,
+        rootCompleted: 1,
+        childCompleted: 0,
+        created: 1,
+        due: 0,
+        overdue: 0,
+        open: 0,
+        onTimeCompleted: 1,
+        lateCompleted: 0,
+        legacyCompletedWithoutDate: 0,
+        completedByPriority: { P0: 1, P1: 0, P2: 0 }
+      },
+      ruleVersion: 1,
+      generatedAt
+    }
+  };
+}
 
 async function createTempStorePath(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "markdown-todolist-sync-store-"));

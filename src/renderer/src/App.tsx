@@ -1,5 +1,6 @@
 import {
   ArrowUpToLine,
+  BarChart3,
   Bell,
   CalendarDays,
   Check,
@@ -23,6 +24,7 @@ import {
   RefreshCw,
   Search,
   Server,
+  Save,
   Settings,
   Sparkles,
   Trash2,
@@ -47,6 +49,7 @@ import {
   type ImportMarkdownRequest,
   type MoveTodoRequest,
   type Priority,
+  type RuleReviewRecord,
   type SyncServerConfig,
   type SyncBackupPolicy,
   type SyncBackupReason,
@@ -63,6 +66,7 @@ import {
   type UpdateTodoRequest
 } from "../../shared/todoTypes";
 import { createClientId, exportListToMarkdown } from "../../shared/syncModel";
+import { isValidRuleReviewDate } from "../../shared/ruleReview";
 import { DEFAULT_TODO_REMINDER, normalizeTodoReminder } from "../../shared/reminder";
 import {
   createTodoApi,
@@ -92,12 +96,15 @@ import {
   DEFAULT_TODO_DATE_FILTER_FIELD,
   filterTodoHierarchy,
   formatTodoDate,
+  getMillisecondsUntilNextLocalDay,
   getTodayDateKey,
+  getTodoDueDatePresentation,
   searchTodoHierarchy,
   type TodoDateFilter,
   type TodoDateFilterField
 } from "./dateReview";
 import { isPointerTargetOutsideElement } from "./todoEdit";
+import { createRuleReviewDraft } from "./ruleReview";
 import { createBackupGroups } from "./backupView";
 import {
   canDragTodosInView,
@@ -146,6 +153,7 @@ type EditingTodoState = {
 };
 
 type SettingsTab = "sync" | "backup" | "ai" | "shortcuts";
+type ReviewMode = "data" | "ai";
 
 type SubtaskDraftState = {
   parentId: string;
@@ -273,6 +281,7 @@ export function App(): ReactElement {
     DEFAULT_TODO_DATE_FILTER_FIELD
   );
   const [dateFilter, setDateFilter] = useState<TodoDateFilter>("all");
+  const [todayDateKey, setTodayDateKey] = useState(() => getTodayDateKey());
   const [customFilterStart, setCustomFilterStart] = useState(() => getTodayDateKey());
   const [customFilterEnd, setCustomFilterEnd] = useState(() => getTodayDateKey());
   const [workspaceView, setWorkspaceView] = useState<"todos" | "review">("todos");
@@ -282,6 +291,13 @@ export function App(): ReactElement {
   const [notificationTargetTodoId, setNotificationTargetTodoId] = useState<string | null>(null);
   const [reviewStart, setReviewStart] = useState(() => getTodayDateKey());
   const [reviewEnd, setReviewEnd] = useState(() => getTodayDateKey());
+  const [reviewMode, setReviewMode] = useState<ReviewMode>("data");
+  const [ruleReviewDate, setRuleReviewDate] = useState(() => getTodayDateKey());
+  const [ruleReviewDocuments, setRuleReviewDocuments] = useState<TodoListDocument[]>([]);
+  const [ruleReviews, setRuleReviews] = useState<RuleReviewRecord[]>([]);
+  const [selectedRuleReviewId, setSelectedRuleReviewId] = useState<string | null>(null);
+  const [isRuleReviewLoading, setIsRuleReviewLoading] = useState(false);
+  const [isRuleReviewSaving, setIsRuleReviewSaving] = useState(false);
   const [aiEndpoint, setAiEndpoint] = useState(() => readAiSettings().endpoint);
   const [aiModel, setAiModel] = useState(() => readAiSettings().model);
   const [aiPrompt, setAiPrompt] = useState(() => readAiSettings().prompt);
@@ -339,6 +355,35 @@ export function App(): ReactElement {
   }, []);
 
   useEffect(() => {
+    let timerId: number | null = null;
+    const updateTodayDate = () => {
+      const nextDateKey = getTodayDateKey();
+      setTodayDateKey((current) => (current === nextDateKey ? current : nextDateKey));
+    };
+    const scheduleNextDay = () => {
+      timerId = window.setTimeout(() => {
+        updateTodayDate();
+        scheduleNextDay();
+      }, getMillisecondsUntilNextLocalDay());
+    };
+    const refreshVisibleApp = () => {
+      if (document.visibilityState === "hidden") return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      updateTodayDate();
+      scheduleNextDay();
+    };
+
+    scheduleNextDay();
+    document.addEventListener("visibilitychange", refreshVisibleApp);
+    window.addEventListener("focus", refreshVisibleApp);
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", refreshVisibleApp);
+      window.removeEventListener("focus", refreshVisibleApp);
+    };
+  }, []);
+
+  useEffect(() => {
     setTodoApi(createTodoApi(remoteConfig));
     setUndoStack([]);
     const savedConfig = remoteConfig ?? getSavedRemoteConfig();
@@ -350,6 +395,9 @@ export function App(): ReactElement {
     if (!todoApi) {
       setLists([]);
       setActiveDocument(null);
+      setRuleReviewDocuments([]);
+      setRuleReviews([]);
+      setSelectedRuleReviewId(null);
       setStatus({
         kind: "idle",
         message: "请先配置同步服务器"
@@ -378,6 +426,11 @@ export function App(): ReactElement {
       setStatus({ kind: "error", message: readApiError(error) });
     });
   }, [activeList]);
+
+  useEffect(() => {
+    if (!todoApi || workspaceView !== "review" || reviewMode !== "data") return;
+    void loadRuleReviewWorkspace(todoApi);
+  }, [lists, reviewMode, todoApi, workspaceView]);
 
   useEffect(() => {
     let disposed = false;
@@ -631,7 +684,8 @@ export function App(): ReactElement {
           showCompleted,
           completionEffectIds,
           { start: customFilterStart, end: customFilterEnd },
-          expandedCompletedParentIds
+          expandedCompletedParentIds,
+          todayDateKey
         )
       );
     }
@@ -647,6 +701,7 @@ export function App(): ReactElement {
     expandedCompletedSubtaskKeys,
     isSearchActive,
     showCompleted,
+    todayDateKey,
     todoSearchResult
   ]);
 
@@ -655,6 +710,18 @@ export function App(): ReactElement {
     [activeList, reviewEnd, reviewStart]
   );
   const localReview = useMemo(() => createLocalReview(reviewSummary), [reviewSummary]);
+  const ruleReviewDraft = useMemo(
+    () =>
+      isValidRuleReviewDate(ruleReviewDate)
+        ? createRuleReviewDraft(ruleReviewDocuments, ruleReviewDate)
+        : null,
+    [ruleReviewDate, ruleReviewDocuments]
+  );
+  const existingRuleReview = ruleReviewDraft
+    ? ruleReviews.find((review) => review.id === ruleReviewDraft.id)
+    : undefined;
+  const selectedRuleReview = ruleReviews.find((review) => review.id === selectedRuleReviewId);
+  const displayedRuleReview = selectedRuleReview ?? ruleReviewDraft;
 
   const completedCount = activeList?.todos.filter((todo) => todo.completed).length ?? 0;
   const openCount = activeList ? activeList.todos.length - completedCount : 0;
@@ -1482,6 +1549,57 @@ export function App(): ReactElement {
         behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
       });
     });
+  }
+
+  async function loadRuleReviewWorkspace(api = todoApi): Promise<void> {
+    if (!api) return;
+    setIsRuleReviewLoading(true);
+    try {
+      const summaries = await api.listTodoLists();
+      const [documents, reviews] = await Promise.all([
+        Promise.all(summaries.map((summary) => api.readTodoList(summary.id))),
+        api.listRuleReviews()
+      ]);
+      setRuleReviewDocuments(documents);
+      setRuleReviews(reviews);
+      setSelectedRuleReviewId((current) =>
+        current && reviews.some((review) => review.id === current) ? current : null
+      );
+    } catch (error) {
+      setStatus({ kind: "error", message: readApiError(error) });
+    } finally {
+      setIsRuleReviewLoading(false);
+    }
+  }
+
+  async function saveCurrentRuleReview(): Promise<void> {
+    if (!todoApi || !ruleReviewDraft) {
+      setStatus({ kind: "error", message: "请选择有效的复盘日期" });
+      return;
+    }
+    setIsRuleReviewSaving(true);
+    setStatus({ kind: "loading", message: existingRuleReview ? "正在更新数据复盘" : "正在保存数据复盘" });
+    try {
+      const reviews = await todoApi.saveRuleReview({
+        date: ruleReviewDraft.date,
+        content: ruleReviewDraft.content,
+        statistics: ruleReviewDraft.statistics,
+        ruleVersion: ruleReviewDraft.ruleVersion,
+        generatedAt: new Date().toISOString()
+      });
+      setRuleReviews(reviews);
+      setSelectedRuleReviewId(ruleReviewDraft.id);
+      setStatus({
+        kind: "idle",
+        message: existingRuleReview
+          ? "数据复盘已更新并永久保存"
+          : "数据复盘已保存，离线更改会在恢复连接后同步"
+      });
+    } catch (error) {
+      setStatus({ kind: "error", message: readApiError(error) });
+    } finally {
+      setIsRuleReviewSaving(false);
+    }
   }
 
   function saveAiSettings(): void {
@@ -2477,13 +2595,14 @@ export function App(): ReactElement {
 
         <StatusBanner status={status} />
 
-        {activeList ? (
+        {todoApi ? (
           <div className="workspace-toolbar">
             <div className="workspace-view-actions">
               <div className="segmented-control" aria-label="工作区视图">
                 <button
                   className={workspaceView === "todos" ? "active" : ""}
                   type="button"
+                  disabled={!activeList}
                   onClick={() => setWorkspaceView("todos")}
                 >
                   <Check size={16} />待办
@@ -2499,18 +2618,20 @@ export function App(): ReactElement {
                   <Sparkles size={16} />复盘
                 </button>
               </div>
-              <button
-                className={`icon-button search-trigger${isSearchOpen ? " active" : ""}`}
-                type="button"
-                title={`搜索待办（${formatShortcut(shortcutSettings.bindings.search)}）`}
-                aria-label="搜索待办"
-                aria-pressed={isSearchOpen}
-                onClick={openTodoSearch}
-              >
-                <Search size={17} />
-              </button>
+              {activeList && workspaceView === "todos" ? (
+                <button
+                  className={`icon-button search-trigger${isSearchOpen ? " active" : ""}`}
+                  type="button"
+                  title={`搜索待办（${formatShortcut(shortcutSettings.bindings.search)}）`}
+                  aria-label="搜索待办"
+                  aria-pressed={isSearchOpen}
+                  onClick={openTodoSearch}
+                >
+                  <Search size={17} />
+                </button>
+              ) : null}
             </div>
-            {workspaceView === "todos" ? (
+            {activeList && workspaceView === "todos" ? (
               <div className="date-filter-area">
                 <div className="date-filter-controls">
                   <div className="date-filter-field" role="group" aria-label="日期筛选维度">
@@ -2648,69 +2769,179 @@ export function App(): ReactElement {
           </div>
         ) : null}
 
-        {activeList && workspaceView === "review" ? (
+        {workspaceView === "review" ? (
           <section className="review-workspace">
-            <div className="review-controls">
-              <label>
-                开始日期
-                <input type="date" value={reviewStart} onChange={(event) => setReviewStart(event.target.value)} />
-              </label>
-              <label>
-                结束日期
-                <input type="date" value={reviewEnd} onChange={(event) => setReviewEnd(event.target.value)} />
-              </label>
-              <button type="button" disabled={isAiReviewLoading} onClick={() => void createAiReview()}>
-                {isAiReviewLoading ? <Loader2 className="spin" size={17} /> : <Sparkles size={17} />}
-                AI 复盘
+            <div className="segmented-control review-mode-switch" aria-label="复盘类型">
+              <button
+                className={reviewMode === "data" ? "active" : ""}
+                type="button"
+                onClick={() => setReviewMode("data")}
+              >
+                <BarChart3 size={16} />数据复盘
+              </button>
+              <button
+                className={reviewMode === "ai" ? "active" : ""}
+                type="button"
+                disabled={!activeList}
+                onClick={() => setReviewMode("ai")}
+              >
+                <Sparkles size={16} />AI 复盘
               </button>
             </div>
-            <div className="review-metrics">
-              <div><strong>{reviewSummary.created.length}</strong><span>新增</span></div>
-              <div><strong>{reviewSummary.completed.length}</strong><span>完成</span></div>
-              <div><strong>{reviewSummary.due.length}</strong><span>到期</span></div>
-              <div className={reviewSummary.overdue.length ? "warning" : ""}><strong>{reviewSummary.overdue.length}</strong><span>逾期</span></div>
-            </div>
-            <div className="review-content">
-              <section>
-                <h3>数据复盘</h3>
-                <p>{localReview}</p>
-              </section>
-              <section>
-                <h3>AI 建议</h3>
-                <p>{aiReview || "配置 AI 接口后，可以基于当前日期范围生成成果总结、阻塞分析和行动建议。"}</p>
-              </section>
-            </div>
-            <section className="review-history">
-              <div className="review-history-heading">
-                <History size={17} />
-                <h3>历史复盘</h3>
-                <span>{activeList.reviews?.length ?? 0}</span>
-              </div>
-              <div className="review-history-list">
-                {(activeList.reviews ?? []).map((review) => (
+
+            {reviewMode === "data" ? (
+              <>
+                <div className="review-controls data-review-controls">
+                  <label>
+                    复盘日期
+                    <input
+                      type="date"
+                      value={ruleReviewDate}
+                      onChange={(event) => {
+                        setRuleReviewDate(event.target.value);
+                        setSelectedRuleReviewId(null);
+                      }}
+                    />
+                  </label>
                   <button
-                    className={selectedReviewId === review.id ? "review-history-item active" : "review-history-item"}
                     type="button"
-                    key={review.id}
-                    onClick={() => {
-                      setAiReview(review.content);
-                      setSelectedReviewId(review.id);
-                    }}
+                    disabled={!ruleReviewDraft || isRuleReviewLoading || isRuleReviewSaving}
+                    onClick={() => void saveCurrentRuleReview()}
                   >
-                    <strong>
-                      {review.startDate === review.endDate
-                        ? review.startDate
-                        : `${review.startDate} 至 ${review.endDate}`}
-                    </strong>
-                    <span>{formatTodoDate(review.createdAt)}</span>
-                    <p>{review.content}</p>
+                    {isRuleReviewSaving ? <Loader2 className="spin" size={17} /> : <Save size={17} />}
+                    {existingRuleReview
+                      ? ruleReviewDate === getTodayDateKey()
+                        ? "更新今日复盘"
+                        : "更新当日复盘"
+                      : ruleReviewDate === getTodayDateKey()
+                        ? "保存今日复盘"
+                        : "保存当日复盘"}
                   </button>
-                ))}
-                {(activeList.reviews?.length ?? 0) === 0 ? (
-                  <div className="empty-todos">暂无历史复盘</div>
-                ) : null}
-              </div>
-            </section>
+                  <span className="review-scope-label">
+                    {isRuleReviewLoading ? "正在汇总全部列表" : `已汇总 ${ruleReviewDocuments.length} 个列表`}
+                  </span>
+                </div>
+
+                <div className="review-metrics rule-review-metrics">
+                  <div><strong>{displayedRuleReview?.statistics.completed ?? 0}</strong><span>完成</span></div>
+                  <div><strong>{displayedRuleReview?.statistics.rootCompleted ?? 0}</strong><span>主待办</span></div>
+                  <div><strong>{displayedRuleReview?.statistics.childCompleted ?? 0}</strong><span>子待办</span></div>
+                  <div><strong>{displayedRuleReview?.statistics.created ?? 0}</strong><span>新增</span></div>
+                  <div><strong>{displayedRuleReview?.statistics.due ?? 0}</strong><span>到期</span></div>
+                  <div><strong>{displayedRuleReview?.statistics.onTimeCompleted ?? 0}</strong><span>按时完成</span></div>
+                  <div className={displayedRuleReview?.statistics.lateCompleted ? "warning" : ""}><strong>{displayedRuleReview?.statistics.lateCompleted ?? 0}</strong><span>逾期完成</span></div>
+                  <div className={displayedRuleReview?.statistics.overdue ? "warning" : ""}><strong>{displayedRuleReview?.statistics.overdue ?? 0}</strong><span>当前逾期</span></div>
+                </div>
+
+                <div className="review-content single-review-content">
+                  <section>
+                    <div className="review-content-heading">
+                      <h3>{selectedRuleReview ? "已保存的数据复盘" : "当前数据预览"}</h3>
+                      <div className="priority-review-summary" aria-label="完成优先级分布">
+                        <span>P0 {displayedRuleReview?.statistics.completedByPriority.P0 ?? 0}</span>
+                        <span>P1 {displayedRuleReview?.statistics.completedByPriority.P1 ?? 0}</span>
+                        <span>P2 {displayedRuleReview?.statistics.completedByPriority.P2 ?? 0}</span>
+                      </div>
+                    </div>
+                    <p>{displayedRuleReview?.content ?? "请选择有效日期以生成数据复盘。"}</p>
+                  </section>
+                </div>
+
+                <section className="review-history">
+                  <div className="review-history-heading">
+                    <History size={17} />
+                    <h3>数据复盘历史</h3>
+                    <span>{ruleReviews.length}</span>
+                  </div>
+                  <div className="review-history-list">
+                    {ruleReviews.map((review) => (
+                      <button
+                        className={selectedRuleReviewId === review.id ? "review-history-item active" : "review-history-item"}
+                        type="button"
+                        key={review.id}
+                        onClick={() => {
+                          setRuleReviewDate(review.date);
+                          setSelectedRuleReviewId(review.id);
+                        }}
+                      >
+                        <strong>{review.date}</strong>
+                        <span>数据复盘 · {formatTodoDate(review.generatedAt)}</span>
+                        <span className="review-history-summary">{review.content}</span>
+                      </button>
+                    ))}
+                    {ruleReviews.length === 0 ? (
+                      <div className="empty-todos">暂无已保存的数据复盘</div>
+                    ) : null}
+                  </div>
+                </section>
+              </>
+            ) : activeList ? (
+              <>
+                <div className="review-controls">
+                  <label>
+                    开始日期
+                    <input type="date" value={reviewStart} onChange={(event) => setReviewStart(event.target.value)} />
+                  </label>
+                  <label>
+                    结束日期
+                    <input type="date" value={reviewEnd} onChange={(event) => setReviewEnd(event.target.value)} />
+                  </label>
+                  <button type="button" disabled={isAiReviewLoading} onClick={() => void createAiReview()}>
+                    {isAiReviewLoading ? <Loader2 className="spin" size={17} /> : <Sparkles size={17} />}
+                    生成 AI 复盘
+                  </button>
+                </div>
+                <div className="review-metrics">
+                  <div><strong>{reviewSummary.created.length}</strong><span>新增</span></div>
+                  <div><strong>{reviewSummary.completed.length}</strong><span>完成</span></div>
+                  <div><strong>{reviewSummary.due.length}</strong><span>到期</span></div>
+                  <div className={reviewSummary.overdue.length ? "warning" : ""}><strong>{reviewSummary.overdue.length}</strong><span>逾期</span></div>
+                </div>
+                <div className="review-content">
+                  <section>
+                    <h3>日期摘要</h3>
+                    <p>{localReview}</p>
+                  </section>
+                  <section>
+                    <h3>AI 建议</h3>
+                    <p>{aiReview || "配置 AI 接口后，可以基于当前日期范围生成成果总结、阻塞分析和行动建议。"}</p>
+                  </section>
+                </div>
+                <section className="review-history">
+                  <div className="review-history-heading">
+                    <History size={17} />
+                    <h3>AI 复盘历史</h3>
+                    <span>{activeList.reviews?.length ?? 0}</span>
+                  </div>
+                  <div className="review-history-list">
+                    {(activeList.reviews ?? []).map((review) => (
+                      <button
+                        className={selectedReviewId === review.id ? "review-history-item active" : "review-history-item"}
+                        type="button"
+                        key={review.id}
+                        onClick={() => {
+                          setAiReview(review.content);
+                          setSelectedReviewId(review.id);
+                        }}
+                      >
+                        <strong>
+                          {review.startDate === review.endDate
+                            ? review.startDate
+                            : `${review.startDate} 至 ${review.endDate}`}
+                        </strong>
+                        <span>AI 复盘 · {formatTodoDate(review.createdAt)}</span>
+                        <span className="review-history-summary">{review.content}</span>
+                      </button>
+                    ))}
+                    {(activeList.reviews?.length ?? 0) === 0 ? (
+                      <div className="empty-todos">暂无 AI 复盘历史</div>
+                    ) : null}
+                  </div>
+                </section>
+              </>
+            ) : (
+              <div className="empty-todos">请先选择一个 TodoList 再生成 AI 复盘</div>
+            )}
           </section>
         ) : activeList ? (
           <div className="priority-grid">
@@ -2798,6 +3029,13 @@ export function App(): ReactElement {
                     );
                     const isCurrentSearchResult =
                       isSearchActive && currentSearchResultId === todo.id;
+                    const dueDatePresentation = getTodoDueDatePresentation(todo, todayDateKey);
+                    const dueUrgencyClass =
+                      dueDatePresentation.state === "imminent" ||
+                      dueDatePresentation.state === "today" ||
+                      dueDatePresentation.state === "overdue"
+                        ? `due-${dueDatePresentation.state}`
+                        : "";
                     const todoClassName = [
                       "todo",
                       todo.parentId ? "child-todo" : "",
@@ -2808,7 +3046,8 @@ export function App(): ReactElement {
                       isDraggingFamilyMember ? "dragging-family-member" : "",
                       isDragTarget ? "drag-target" : "",
                       isCurrentSearchResult ? "search-current" : "",
-                      notificationTargetTodoId === todo.id ? "reminder-target" : ""
+                      notificationTargetTodoId === todo.id ? "reminder-target" : "",
+                      dueUrgencyClass
                     ]
                       .filter(Boolean)
                       .join(" ");
@@ -3094,12 +3333,16 @@ export function App(): ReactElement {
                               </span>
                               <Clipboard size={14} />
                             </button>
+                            {dueDatePresentation.state !== "none" ? (
+                              <span
+                                className={`todo-due-date due-${dueDatePresentation.state}`}
+                                title={`截止日期：${todo.dueDate}`}
+                              >
+                                <CalendarDays aria-hidden="true" size={13} />
+                                {dueDatePresentation.label}
+                              </span>
+                            ) : null}
                             <div className="todo-meta-row">
-                              {todo.dueDate ? (
-                                <span className={!todo.completed && todo.dueDate < getTodayDateKey() ? "overdue" : ""}>
-                                  <CalendarDays size={13} />截止 {todo.dueDate}
-                                </span>
-                              ) : null}
                               {todo.completedAt ? (
                                 <span><Check size={13} />完成 {formatTodoDate(todo.completedAt)}</span>
                               ) : !todo.dueDate && todo.createdAt ? (

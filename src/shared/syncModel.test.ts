@@ -233,6 +233,7 @@ describe("syncModel", () => {
     );
     const snapshot: SyncServerSnapshot = {
       version: 8,
+      ruleReviews: [],
       lists: [
         {
           id: "legacy-series",
@@ -429,6 +430,43 @@ describe("syncModel", () => {
       expect.objectContaining({ id: "review-1", prompt: "Custom prompt" })
     );
     expect(exportListToMarkdown(snapshot.lists[0]!).markdown).toContain("<!-- todo-review:");
+  });
+
+  it("upserts one system rule review per date and preserves legacy snapshots", () => {
+    const legacySnapshot = { version: 0, lists: [] } as unknown as SyncServerSnapshot;
+    const firstOperation: SyncOperation = {
+      id: "save-rule-review-1",
+      type: "saveRuleReview",
+      createdAt: "2026-07-27T12:00:00.000Z",
+      payload: createRuleReviewPayload("第一版", "2026-07-27T12:00:00.000Z")
+    };
+    const first = applySyncOperation(legacySnapshot, firstOperation);
+    const second = applySyncOperation(first, {
+      id: "save-rule-review-2",
+      type: "saveRuleReview",
+      createdAt: "2026-07-27T13:00:00.000Z",
+      payload: createRuleReviewPayload("第二版", "2026-07-27T13:00:00.000Z")
+    });
+
+    expect(first.ruleReviews).toHaveLength(1);
+    expect(second.ruleReviews).toEqual([
+      expect.objectContaining({ id: "rule:daily:2026-07-27", content: "第二版" })
+    ]);
+  });
+
+  it("rejects inconsistent system rule review statistics", () => {
+    const payload = createRuleReviewPayload("复盘", "2026-07-27T12:00:00.000Z");
+    expect(() =>
+      applySyncOperation(createEmptySnapshot(), {
+        id: "save-invalid-rule-review",
+        type: "saveRuleReview",
+        createdAt: "2026-07-27T12:00:00.000Z",
+        payload: {
+          ...payload,
+          statistics: { ...payload.statistics, rootCompleted: 2 }
+        }
+      })
+    ).toThrowError(expect.objectContaining({ code: "INVALID_RULE_REVIEW" }));
   });
 
   it("adds child todos and deletes them with their parent", () => {
@@ -855,3 +893,27 @@ describe("syncModel", () => {
     ).toThrow(SyncModelError);
   });
 });
+
+function createRuleReviewPayload(content: string, generatedAt: string) {
+  return {
+    id: "rule:daily:2026-07-27",
+    kind: "rule" as const,
+    date: "2026-07-27",
+    content,
+    statistics: {
+      completed: 1,
+      rootCompleted: 1,
+      childCompleted: 0,
+      created: 1,
+      due: 0,
+      overdue: 0,
+      open: 0,
+      onTimeCompleted: 1,
+      lateCompleted: 0,
+      legacyCompletedWithoutDate: 0,
+      completedByPriority: { P0: 1, P1: 0, P2: 0 }
+    },
+    ruleVersion: 1,
+    generatedAt
+  };
+}

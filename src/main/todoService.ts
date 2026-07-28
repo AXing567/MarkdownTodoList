@@ -201,6 +201,7 @@ export async function saveReview(request: SaveTodoReviewRequest): Promise<TodoLi
   );
   const review: TodoReviewRecord = {
     id: request.reviewId ?? randomUUID(),
+    kind: "ai",
     startDate: startDate <= endDate ? startDate : endDate,
     endDate: startDate <= endDate ? endDate : startDate,
     content,

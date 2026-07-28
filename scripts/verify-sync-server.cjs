@@ -22,8 +22,12 @@ async function main() {
     const replay = await postOperations(port, operations);
     assert(replay.acceptedOperationIds.length === operations.length, "Replay was not acknowledged");
     const snapshot = await getJson(port, "/api/snapshot");
+    const capabilities = await getJson(port, "/api/capabilities");
     assert(snapshot.lists.length === 1, "Expected one synthetic list after replay");
     assert(snapshot.lists[0].todos.length === 1, "Response-loss replay created a duplicate todo");
+    assert(snapshot.ruleReviews.length === 1, "Response-loss replay duplicated the rule review");
+    assert(capabilities.protocolVersion === 7, "Expected sync protocol 7");
+    assert(capabilities.features.ruleBasedReviews === true, "Rule reviews were not advertised");
 
     const conflict = structuredClone(operations[1]);
     conflict.payload.text = "Conflicting payload";
@@ -36,7 +40,9 @@ async function main() {
 
     const storeFile = JSON.parse(await readFile(dataPath, "utf8"));
     assert(storeFile.operationReceipts.length === operations.length, "Receipts were not persisted");
-    process.stdout.write("Isolated sync verification passed: restart replay kept exactly one todo.\n");
+    process.stdout.write(
+      "Isolated sync verification passed: restart replay kept one todo and one rule review.\n"
+    );
   } finally {
     if (server) await stopServer(server);
     await rm(directory, { recursive: true, force: true });
@@ -62,6 +68,32 @@ function createOperations() {
         priority: "P0",
         text: "Synthetic response-loss check",
         createdAt
+      }
+    },
+    {
+      id: "verify-op-save-rule-review",
+      type: "saveRuleReview",
+      createdAt,
+      payload: {
+        id: "rule:daily:2026-07-21",
+        kind: "rule",
+        date: "2026-07-21",
+        content: "Synthetic rule review",
+        statistics: {
+          completed: 1,
+          rootCompleted: 1,
+          childCompleted: 0,
+          created: 1,
+          due: 0,
+          overdue: 0,
+          open: 0,
+          onTimeCompleted: 1,
+          lateCompleted: 0,
+          legacyCompletedWithoutDate: 0,
+          completedByPriority: { P0: 1, P1: 0, P2: 0 }
+        },
+        ruleVersion: 1,
+        generatedAt: createdAt
       }
     }
   ];

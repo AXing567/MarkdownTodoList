@@ -25,7 +25,7 @@ type ServerConfig = {
 
 const config = readConfig();
 const capabilities: SyncServerCapabilities = {
-  protocolVersion: 6,
+  protocolVersion: 7,
   serverVersion: APP_VERSION,
   features: {
     nestedTodos: true,
@@ -33,7 +33,8 @@ const capabilities: SyncServerCapabilities = {
     recurringTodos: true,
     multiWeekdayRecurrence: true,
     dueDateReminders: true,
-    crossPriorityMoves: true
+    crossPriorityMoves: true,
+    ruleBasedReviews: true
   }
 };
 const store = new TodoStore(config.dataPath, { backupRetention: config.backupRetention });
