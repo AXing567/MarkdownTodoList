@@ -121,3 +121,38 @@ Committed the 0.7.5 client/server release and executable specs, verified the new
 ### Next Steps
 
 - None - task complete
+
+
+## Session 4: Release v0.8.0 reviews and due-date visibility
+
+**Date**: 2026-07-28
+**Task**: Release v0.8.0 reviews and due-date visibility
+**Branch**: `main`
+
+### Summary
+
+Released deterministic daily rule reviews, protocol-7 sync and persistence, due-date presentation, hardened data validation and size limits, rebuilt Windows/Android/server artifacts, and verified the private server rollout.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `97765f0` | (see git log) |
+| `ae642b7` | (see git log) |
+| `48fe116` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
