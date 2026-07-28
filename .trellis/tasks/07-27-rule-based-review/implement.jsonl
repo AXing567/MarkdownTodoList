@@ -1,0 +1,13 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Backend validation and required tests"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "System review persistence, atomic JSON, snapshots and backups"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Cross-boundary validation and stable error codes"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Frontend checks and calendar test determinism"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Remote queue, offline mirror and Android state behavior"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "TodoApi, snapshot, capability and operation contracts"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Review UI composition and responsive states"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing storage and queue helpers"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "End-to-end data flow and independent deployment checks"}
+{"file": ".trellis/tasks/07-27-rule-based-review/design.md", "reason": "Approved executable cross-layer contract"}

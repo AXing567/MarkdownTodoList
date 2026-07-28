@@ -1,0 +1,7 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Todo row composition and responsive interaction contracts"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Frontend checks and calendar test clock rules"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Renderer-only derived date state and refresh behavior"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse local date helpers and avoid duplicate status logic"}
+{"file": ".trellis/tasks/07-27-due-date-visibility/prd.md", "reason": "Approved due-date visual state contract"}

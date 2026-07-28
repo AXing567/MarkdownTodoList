@@ -1,0 +1,5 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify card states and responsive layout"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Run required app checks"}
+{"file": ".trellis/tasks/07-27-due-date-visibility/prd.md", "reason": "Verify due-state acceptance criteria"}

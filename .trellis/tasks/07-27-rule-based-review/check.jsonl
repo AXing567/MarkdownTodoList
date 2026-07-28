@@ -1,0 +1,6 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify persistence, backup and restore contracts"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify shared payload and compatibility contracts"}
+{"file": ".trellis/tasks/07-27-rule-based-review/design.md", "reason": "Verify acceptance and error matrix"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify no missing layer boundary"}

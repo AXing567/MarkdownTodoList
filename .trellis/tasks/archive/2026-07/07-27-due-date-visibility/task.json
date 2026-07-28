@@ -1,0 +1,57 @@
+{
+  "id": "due-date-visibility",
+  "name": "due-date-visibility",
+  "title": "brainstorm: improve due date visibility",
+  "description": "",
+  "status": "completed",
+  "dev_type": "frontend",
+  "scope": "todo-date-ui",
+  "package": null,
+  "priority": "P2",
+  "creator": "codex-agent",
+  "assignee": "codex-agent",
+  "createdAt": "2026-07-27",
+  "completedAt": "2026-07-28",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "current_phase": 6,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "src/renderer/src/App.tsx",
+    "src/renderer/src/dateReview.ts",
+    "src/renderer/src/styles.css"
+  ],
+  "notes": "Released dedicated due-date presentation, countdown and urgency states, plus local-midnight and foreground refresh as part of v0.8.0.",
+  "meta": {}
+}
