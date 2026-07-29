@@ -20,6 +20,7 @@ import {
   ListPlus,
   LogOut,
   MapPin,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Search,
@@ -234,6 +235,14 @@ const priorityMeta: Record<Priority, { label: string; description: string }> = {
   P0: { label: "P0", description: "马上处理" },
   P1: { label: "P1", description: "近期推进" },
   P2: { label: "P2", description: "稍后安排" }
+};
+
+const todoDateFilterLabels: Record<TodoDateFilter, string> = {
+  all: "全部",
+  today: "今天",
+  week: "本周",
+  month: "本月",
+  custom: "自定义日期"
 };
 
 const shortcutMeta: Record<ShortcutAction, { label: string; description: string }> = {
@@ -2384,6 +2393,37 @@ export function App(): ReactElement {
     );
   }
 
+  function renderHeaderSecondaryActions(): ReactElement {
+    return (
+      <>
+        {todoApi?.exportMarkdown ? (
+          <button type="button" onClick={() => void exportMarkdown()}>
+            <Download size={17} />
+            导出 md
+          </button>
+        ) : null}
+        {canUploadLocalMarkdown ? (
+          <button type="button" onClick={() => void uploadSelectedLocalListToCloud()}>
+            <Upload size={17} />
+            上传本机 md
+          </button>
+        ) : null}
+        {isRemoteMode && window.todoApi?.saveMarkdownToLocal ? (
+          <button type="button" onClick={() => void syncCloudListToLocal()}>
+            <HardDrive size={17} />
+            同步到本地
+          </button>
+        ) : null}
+        {!isRemoteMode ? (
+          <button type="button" onClick={() => void revealActiveFile()}>
+            <FolderOpen size={17} />
+            文件位置
+          </button>
+        ) : null}
+      </>
+    );
+  }
+
   function renderListNav(): ReactElement {
     return (
       <nav className="list-nav" aria-label="TodoList 列表">
@@ -2538,13 +2578,16 @@ export function App(): ReactElement {
                   <span>已完成</span>
                 </div>
                 <button
+                  className="completed-filter-action"
                   type="button"
                   title={isSearchActive ? "搜索时显示全部完成状态" : undefined}
                   disabled={isSearchActive}
                   onClick={() => setShowCompleted((value) => !value)}
                 >
                   {showCompleted ? <EyeOff size={17} /> : <Eye size={17} />}
-                  {showCompleted ? "隐藏完成" : "显示完成"}
+                  <span className="action-label">
+                    {showCompleted ? "隐藏完成" : "显示完成"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -2553,32 +2596,19 @@ export function App(): ReactElement {
                   onClick={() => void undoLastAction()}
                 >
                   <Undo2 size={17} />
-                  撤销
+                  <span className="action-label">撤销</span>
                 </button>
-                {todoApi?.exportMarkdown ? (
-                  <button type="button" onClick={() => void exportMarkdown()}>
-                    <Download size={17} />
-                    导出 md
-                  </button>
-                ) : null}
-                {canUploadLocalMarkdown ? (
-                  <button type="button" onClick={() => void uploadSelectedLocalListToCloud()}>
-                    <Upload size={17} />
-                    上传本机 md
-                  </button>
-                ) : null}
-                {isRemoteMode && window.todoApi?.saveMarkdownToLocal ? (
-                  <button type="button" onClick={() => void syncCloudListToLocal()}>
-                    <HardDrive size={17} />
-                    同步到本地
-                  </button>
-                ) : null}
-                {!isRemoteMode ? (
-                  <button type="button" onClick={() => void revealActiveFile()}>
-                    <FolderOpen size={17} />
-                    文件位置
-                  </button>
-                ) : null}
+                <div className="header-secondary-actions">
+                  {renderHeaderSecondaryActions()}
+                </div>
+                <details className="header-more-menu">
+                  <summary className="icon-button" title="更多操作" aria-label="更多列表操作">
+                    <MoreHorizontal size={19} />
+                  </summary>
+                  <div className="header-more-popover">
+                    {renderHeaderSecondaryActions()}
+                  </div>
+                </details>
               </div>
             </>
           ) : (
@@ -2632,76 +2662,104 @@ export function App(): ReactElement {
               ) : null}
             </div>
             {activeList && workspaceView === "todos" ? (
-              <div className="date-filter-area">
-                <div className="date-filter-controls">
-                  <div className="date-filter-field" role="group" aria-label="日期筛选维度">
-                    {([
-                      ["completedAt", "完成日期"],
-                      ["createdAt", "创建日期"]
-                    ] as const).map(([value, label]) => (
-                      <button
-                        className={dateFilterField === value ? "active" : ""}
-                        type="button"
-                        key={value}
-                        disabled={isSearchActive}
-                        aria-pressed={dateFilterField === value}
-                        onClick={() => setDateFilterField(value)}
+              <details className="date-filter-disclosure">
+                <summary
+                  className="date-filter-summary"
+                  aria-disabled={isSearchActive}
+                  title={isSearchActive ? "搜索时日期筛选暂停" : "选择日期筛选"}
+                  onClick={(event) => {
+                    if (isSearchActive) event.preventDefault();
+                  }}
+                >
+                  <CalendarDays size={15} />
+                  <span>
+                    {dateFilterField === "completedAt" ? "完成日期" : "创建日期"}
+                    {" · "}
+                    {todoDateFilterLabels[dateFilter]}
+                  </span>
+                  <ChevronDown size={14} />
+                </summary>
+                <div className="date-filter-popover">
+                  <div className="date-filter-area">
+                    <div className="date-filter-controls">
+                      <div className="date-filter-field" role="group" aria-label="日期筛选维度">
+                        {([
+                          ["completedAt", "完成日期"],
+                          ["createdAt", "创建日期"]
+                        ] as const).map(([value, label]) => (
+                          <button
+                            className={dateFilterField === value ? "active" : ""}
+                            type="button"
+                            key={value}
+                            disabled={isSearchActive}
+                            aria-pressed={dateFilterField === value}
+                            onClick={() => setDateFilterField(value)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <div
+                        className="date-filters"
+                        role="group"
+                        aria-label={dateFilterField === "completedAt" ? "完成日期筛选" : "创建日期筛选"}
                       >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <div
-                    className="date-filters"
-                    role="group"
-                    aria-label={dateFilterField === "completedAt" ? "完成日期筛选" : "创建日期筛选"}
-                  >
-                    {([
-                      ["all", "全部"],
-                      ["today", "今天"],
-                      ["week", "本周"],
-                      ["month", "本月"],
-                      ["custom", "自定义日期"]
-                    ] as const).map(([value, label]) => (
-                      <button
-                        className={dateFilter === value ? "active" : ""}
-                        type="button"
-                        key={value}
+                        {(Object.entries(todoDateFilterLabels) as [TodoDateFilter, string][]).map(
+                          ([value, label]) => (
+                            <button
+                              className={dateFilter === value ? "active" : ""}
+                              type="button"
+                              key={value}
+                              disabled={isSearchActive}
+                              aria-pressed={dateFilter === value}
+                              onClick={() => setDateFilter(value)}
+                            >
+                              {label}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+                    {dateFilter === "custom" ? (
+                      <div className="custom-date-range">
+                        <label>
+                          开始
+                          <input
+                            type="date"
+                            value={customFilterStart}
+                            disabled={isSearchActive}
+                            onChange={(event) => setCustomFilterStart(event.target.value)}
+                            aria-label="自定义开始日期"
+                          />
+                        </label>
+                        <span>至</span>
+                        <label>
+                          结束
+                          <input
+                            type="date"
+                            value={customFilterEnd}
+                            disabled={isSearchActive}
+                            onChange={(event) => setCustomFilterEnd(event.target.value)}
+                            aria-label="自定义结束日期"
+                          />
+                        </label>
+                      </div>
+                    ) : null}
+                    <label className="desktop-completed-filter">
+                      <input
+                        type="checkbox"
+                        checked={showCompleted}
                         disabled={isSearchActive}
-                        aria-pressed={dateFilter === value}
-                        onClick={() => setDateFilter(value)}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                        onChange={(event) => setShowCompleted(event.target.checked)}
+                      />
+                      <span className="toggle-check" aria-hidden="true">
+                        {showCompleted ? <Check size={13} /> : null}
+                      </span>
+                      显示已完成待办
+                    </label>
                   </div>
                 </div>
-                {dateFilter === "custom" ? (
-                  <div className="custom-date-range">
-                    <label>
-                      开始
-                      <input
-                        type="date"
-                        value={customFilterStart}
-                        disabled={isSearchActive}
-                        onChange={(event) => setCustomFilterStart(event.target.value)}
-                        aria-label="自定义开始日期"
-                      />
-                    </label>
-                    <span>至</span>
-                    <label>
-                      结束
-                      <input
-                        type="date"
-                        value={customFilterEnd}
-                        disabled={isSearchActive}
-                        onChange={(event) => setCustomFilterEnd(event.target.value)}
-                        aria-label="自定义结束日期"
-                      />
-                    </label>
-                  </div>
-                ) : null}
-              </div>
+              </details>
             ) : null}
           </div>
         ) : null}

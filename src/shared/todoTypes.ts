@@ -1,5 +1,5 @@
 export const PRIORITIES = ["P0", "P1", "P2"] as const;
-export const APP_VERSION = "0.8.0";
+export const APP_VERSION = "0.8.1";
 export const TODO_REMINDER_OFFSETS = [0, 1, 3] as const;
 export const TODO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 

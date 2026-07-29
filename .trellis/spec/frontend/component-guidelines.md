@@ -73,6 +73,72 @@ JavaScript.
 Correct: use one CSS overflow owner and sticky priority controls on desktop,
 then let the existing responsive flow take over on narrow screens.
 
+## Scenario: Desktop Calm Workspace Presentation
+
+### Scope / Trigger
+
+Use this presentation contract for the todo workspace above the existing 980px
+responsive breakpoint.
+
+### Contracts
+
+* Apply the desktop visual layer only inside `@media (min-width: 981px)`.
+  Tablet and mobile styles at 980px and below retain their existing layout,
+  visible controls, natural document scrolling, and touch target sizes.
+* Keep the workspace near-white and the sidebar lightly tinted. Todo content is
+  the visual center; navigation, status text, and secondary commands remain
+  quieter than task titles and due state.
+* Render each priority as one continuous grouped-list surface: the quick-add
+  form joins the todo list, rows use separators instead of individual card
+  shadows, and priority colors appear only in small semantic indicators.
+* Keep the date filter in one native `details` disclosure on desktop. Its
+  summary displays the active date field and range; the popover must preserve
+  both date fields, every range, custom start/end dates, and completed-item
+  visibility. At 980px and below, hide the summary and keep the complete filter
+  controls statically visible.
+* Keep undo visible as an icon command and move export, upload, local sync, and
+  file-location actions into the desktop more menu. The same commands remain
+  inline on narrow layouts.
+* Secondary todo metadata and copy/subtask actions may be visually disclosed on
+  `.todo:hover` and `.todo:focus-within`, but must remain keyboard reachable.
+  Due text and imminent/today/overdue markers stay visible without hover.
+* Preserve `.dragging`, `.dragging-family-member`, `.drag-target`,
+  `.drag-available`, `.drag-hover`, `.search-current`, `.reminder-target`, and
+  due-state overrides above ordinary row hover styling.
+* Popover and disclosure motion is 120-220ms and must be disabled under
+  `prefers-reduced-motion: reduce` without removing state color or focus cues.
+
+### Validation Matrix
+
+| State | Expected behavior |
+|-------|-------------------|
+| Width 1440px or 1280px | Near-white desktop workspace and three continuous priority surfaces |
+| Width 981px | Desktop disclosure, shared scroll, and three-column layout remain intact |
+| Width 980px or 390px | Original expanded filters and natural mobile flow remain visible |
+| Date disclosure opened | Date field, range, custom dates, and completed toggle are all reachable |
+| Todo hover or keyboard focus | Metadata and secondary actions appear without moving the row |
+| Active drag/search/reminder/due state | State cue remains stronger than ordinary hover styling |
+| Reduced motion | Popovers, arrows, list entry, and row transforms do not animate |
+
+### Tests Required
+
+* Run lint, typecheck, tests, and the production build.
+* Use isolated synthetic data for desktop and narrow screenshots; never connect
+  visual QA to production synchronization or local user Markdown files.
+* Verify keyboard focus for both `details` summaries, every popover action, the
+  completed toggle, and todo metadata actions.
+* Verify shared scrolling, cross-priority family drag, search, custom dates,
+  hidden completed todos, due markers, and reduced motion.
+
+### Wrong vs Correct
+
+Wrong: apply global palette/card overrides that also flatten the mobile layout,
+hide due state, or give each priority list an independent scrollbar.
+
+Correct: contain the visual refresh at 981px and above, disclose secondary
+commands progressively, and preserve the existing domain and responsive state
+classes.
+
 ## Scenario: Save Todo Edits On Outside Click
 
 ### Scope / Trigger
