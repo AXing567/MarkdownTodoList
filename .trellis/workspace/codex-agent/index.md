@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 4
-- **Last Active**: 2026-07-28
+- **Total Sessions**: 5
+- **Last Active**: 2026-07-29
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~158 | Active |
+| `journal-1.md` | ~192 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 5 | 2026-07-29 | Release 0.8.1 desktop elegance refresh | `945177e`, `1afb855` | `main` |
 | 4 | 2026-07-28 | Release v0.8.0 reviews and due-date visibility | `97765f0`, `ae642b7`, `48fe116` | `main` |
 | 3 | 2026-07-25 | Release 0.7.5 and complete VPS migration cleanup | `56d9eb5`, `b21b8a7`, `8fd5867`, `435bd8d` | `main` |
 | 2 | 2026-07-15 | Markdown TodoList 0.5.1 release | `b5843205e89acc3b3625c18ea9ec90f7d161cb2b` | `main` |

@@ -156,3 +156,37 @@ Released deterministic daily rule reviews, protocol-7 sync and persistence, due-
 ### Next Steps
 
 - None - task complete
+
+
+## Session 5: Release 0.8.1 desktop elegance refresh
+
+**Date**: 2026-07-29
+**Task**: Release 0.8.1 desktop elegance refresh
+**Branch**: `main`
+
+### Summary
+
+Applied the approved near-white desktop visual hierarchy, collapsed secondary desktop controls, preserved mobile behavior, updated executable frontend specs, and built verified Windows and Android 0.8.1 artifacts.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `945177e` | (see git log) |
+| `1afb855` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
