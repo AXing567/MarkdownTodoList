@@ -1,0 +1,5 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": "README.md", "reason": "Existing public README to replace"}
+{"file": "package.json", "reason": "Authoritative commands and package targets"}
+{"file": "docs/sync-server.md", "reason": "Authoritative private sync documentation"}
