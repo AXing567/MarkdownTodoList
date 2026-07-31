@@ -22,13 +22,17 @@ Markdown TodoList 既可以把本地 Markdown 文件作为数据源，也可以�
 
 前往 [GitHub Releases](https://github.com/AXing567/MarkdownTodoList/releases/latest) 下载最新版本。
 
+当前稳定版本：**v0.8.2**。
+
 | 平台 | 文件 | 使用方式 |
 | --- | --- | --- |
 | Windows | `Markdown TodoList <version>.exe` | 免安装便携版，下载后直接运行；实际文件名以 Release 为准 |
 | Android | `MarkdownTodoList-android-debug-<version>.apk` | Android 7.0 及以上；安装时可能需要允许“未知来源应用” |
-| 私有同步服务 | `MarkdownTodoList-server-vps-<version>.tar.gz` | 可选，适合需要 Windows 与 Android 同步的用户 |
+| 私有同步服务 | `MarkdownTodoList-server-vps-<version>-<build>.tar.gz` | 可选，适合需要 Windows 与 Android 同步的用户 |
 
 > Windows 便携版目前没有代码签名，首次运行时可能触发 SmartScreen 提示。Android 当前提供 debug APK，适合个人设备安装，不是应用商店发行包。
+
+> **v0.8.2 更新：** 多星期周期系列现在只保留一条未完成待办。逾期事项会继续作为当前事项，不会随着时间自动堆积；完成后直接推进到最近的有效日期，不补生成停用期间错过的记录。
 
 ## 主要功能
 
@@ -45,7 +49,9 @@ Markdown TodoList 既可以把本地 Markdown 文件作为数据源，也可以�
 
 - 按日、周、月重复，可设置重复间隔
 - 每周可同时选择多个星期，例如每周三、周五
-- 支持停止系列、跳过单次日期和保留历史完成记录
+- 一个周期系列始终只保留最近的一条未完成事项，逾期时不会继续生成后续事项
+- 完成后推进到最近的有效日期，不会回填长期未使用期间错过的周期
+- 支持停止系列、删除并跳过本次日期；删除本次后会自动准备下一次，并保留历史完成记录
 - 到期当天、提前 1 天或提前 3 天提醒，并可设置提醒时间
 - Android 使用系统通知；完成、删除或关闭提醒后会取消对应通知
 

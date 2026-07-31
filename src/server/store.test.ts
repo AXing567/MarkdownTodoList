@@ -29,7 +29,7 @@ describe("TodoStore", () => {
     );
   });
 
-  it("periodically materializes scheduled occurrences once", async () => {
+  it("keeps a dormant scheduled series bounded and advances once completed", async () => {
     const store = new TodoStore(await createTempStorePath());
     const initial = await store.applyOperations([
       {
@@ -47,7 +47,7 @@ describe("TodoStore", () => {
           todoId: "report-source",
           priority: "P1",
           text: "Submit report",
-          dueDate: "2026-07-15",
+          dueDate: "2026-07-17",
           recurrence: {
             unit: "week",
             interval: 1,
@@ -56,35 +56,47 @@ describe("TodoStore", () => {
           },
           recurrenceSeries: {
             id: "series-report",
-            anchorDate: "2026-07-15",
-            occurrenceDate: "2026-07-15"
+            anchorDate: "2026-07-17",
+            occurrenceDate: "2026-07-17"
           }
         }
       }
     ]);
 
-    expect(initial.snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-07-22")).toBe(
-      true
-    );
+    expect(initial.snapshot.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual(["2026-07-17"]);
 
     const first = await store.reconcileScheduledRecurrences(
-      new Date("2026-08-01T00:00:00.000Z")
+      new Date("2027-08-01T00:00:00.000Z")
     );
-    const second = await store.reconcileScheduledRecurrences(
-      new Date("2026-08-01T00:00:00.000Z")
-    );
+    expect(first.changed).toBe(false);
+    expect(first.snapshot.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual(["2026-07-17"]);
 
-    expect(first.changed).toBe(true);
-    expect(first.snapshot.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual(
-      expect.arrayContaining(["2026-08-05", "2026-08-07"])
+    const completed = await store.applyOperations([
+      {
+        id: "complete-dormant-source",
+        type: "toggleTodo",
+        createdAt: "2027-08-01T00:01:00.000Z",
+        payload: {
+          listId: "series-list",
+          todoId: "report-source",
+          completed: true,
+          completedAt: "2027-08-01T08:01:00+08:00"
+        }
+      }
+    ]);
+    expect(completed.snapshot.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual([
+      "2026-07-17",
+      "2027-08-04"
+    ]);
+
+    const second = await store.reconcileScheduledRecurrences(
+      new Date("2027-08-01T00:01:00.000Z")
     );
-    expect(first.snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-08-12")).toBe(false);
-    expect(first.snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-08-14")).toBe(false);
     expect(second.changed).toBe(false);
-    expect(second.snapshot.version).toBe(first.snapshot.version);
+    expect(second.snapshot.version).toBe(completed.snapshot.version);
 
     const reloadedStore = new TodoStore(await reuseLastStorePath());
-    await expect(reloadedStore.readSnapshot()).resolves.toEqual(first.snapshot);
+    await expect(reloadedStore.readSnapshot()).resolves.toEqual(completed.snapshot);
   });
 
   it("persists applied operations", async () => {

@@ -1,0 +1,9 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis\\spec\\backend\\database-guidelines.md", "reason": "Verify persistence contract remains executable"}
+{"file": ".trellis\\spec\\frontend\\quality-guidelines.md", "reason": "Verify calendar tests and required checks"}
+{"file": ".trellis\\spec\\guides\\cross-layer-thinking-guide.md", "reason": "Verify removals and counts across all layers"}
+{"file": "src\\shared\\recurrence.ts", "reason": "Review single-active recurrence implementation"}
+{"file": "src\\shared\\recurrence.test.ts", "reason": "Review direct regression coverage"}
+{"file": "src\\main\\markdownTodo.test.ts", "reason": "Review Markdown convergence coverage"}
+{"file": "src\\shared\\syncModel.test.ts", "reason": "Review remote convergence coverage"}

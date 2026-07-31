@@ -17,6 +17,7 @@ import {
 } from "../shared/markdownFormat";
 import {
   createNextRecurringMetadata,
+  createNextScheduledTodoAfterSkip,
   normalizeTodoRecurrence,
   normalizeTodoRecurrenceSeries,
   reconcileScheduledRecurringTodos
@@ -256,7 +257,26 @@ export async function deleteTodoFromFile(filePath: string, todoId: string): Prom
       const metadataLine = createTodoMetadataLine(metadata);
       return metadataLine ? `${line.indent}${metadataLine}` : line.raw;
     });
-  const nextContent = reconcileScheduledContent(normalizeTrailingNewline(nextLines.join("\n")));
+  let nextContent = normalizeTrailingNewline(nextLines.join("\n"));
+  if (
+    todo.recurrenceSeries &&
+    !parsed.todos.some(
+      (item) =>
+        !idsToDelete.has(item.id) && item.recurrenceSeries?.id === todo.recurrenceSeries?.id
+    )
+  ) {
+    const successor = createNextScheduledTodoAfterSkip(todo);
+    if (successor) {
+      nextContent = insertTodo(
+        nextContent,
+        successor.priority,
+        successor.text,
+        getTodoDateMetadata(successor),
+        successor.parentId
+      );
+    }
+  }
+  nextContent = reconcileScheduledContent(nextContent);
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
 }

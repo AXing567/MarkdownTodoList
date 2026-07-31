@@ -16,6 +16,7 @@ import {
 } from "./todoTypes";
 import {
   createNextRecurringMetadata,
+  createNextScheduledTodoAfterSkip,
   normalizeTodoRecurrence,
   normalizeTodoRecurrenceSeries,
   reconcileScheduledRecurringTodos
@@ -318,12 +319,27 @@ export function applySyncOperation(
           touchTodo(todo, timestamp, version);
         }
       }
-      const nextTodos = list.todos.filter((todo) => !idsToDelete.has(todo.id));
+      let nextTodos = list.todos.filter((todo) => !idsToDelete.has(todo.id));
       if (nextTodos.length === list.todos.length) {
         if (options.tolerateMissingDelete) {
           break;
         }
         throw new SyncModelError("TODO_NOT_FOUND", "待办不存在");
+      }
+      if (
+        sourceTodo?.recurrenceSeries &&
+        !nextTodos.some(
+          (todo) => todo.recurrenceSeries?.id === sourceTodo.recurrenceSeries?.id
+        )
+      ) {
+        const successor = createNextScheduledTodoAfterSkip(
+          sourceTodo,
+          new Date(timestamp),
+          version
+        );
+        if (successor) {
+          nextTodos = insertTodoAfterFamily(nextTodos, successor, successor.parentId);
+        }
       }
       list.todos = nextTodos;
       touchList(list, timestamp, version);

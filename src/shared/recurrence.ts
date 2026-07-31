@@ -240,79 +240,33 @@ export function reconcileScheduledRecurringTodos(
         .map((todo) => todo.recurrenceKey)
         .filter((key): key is string => Boolean(key))
     );
-    const skippedDates = new Set(recurrence.skippedDates ?? []);
-    const candidateDates = new Set(scheduledDates);
-    for (const todo of group) {
-      const occurrence = normalizeTodoRecurrenceSeries(todo.recurrenceSeries);
-      if (!todo.completed && occurrence && occurrence.occurrenceDate >= today) {
-        candidateDates.add(occurrence.occurrenceDate);
-      }
-    }
-
-    const targetDateByWeekday = new Map<TodoWeekday, string>();
-    for (const occurrenceDate of [...candidateDates].sort()) {
-      const recurrenceKey = createScheduledRecurrenceKey(seriesId, occurrenceDate);
-      if (skippedDates.has(occurrenceDate) || completedKeys.has(recurrenceKey)) continue;
-      const weekday = getISODay(parseISO(occurrenceDate)) as TodoWeekday;
-      if (!recurrence.weekdays.includes(weekday) || targetDateByWeekday.has(weekday)) continue;
-      targetDateByWeekday.set(weekday, occurrenceDate);
-    }
-
-    const targetKeys = new Set(
-      [...targetDateByWeekday.values()].map((occurrenceDate) =>
-        createScheduledRecurrenceKey(seriesId, occurrenceDate)
-      )
-    );
-    const keeperByKey = new Map<string, TodoItem>();
-    for (const targetKey of targetKeys) {
-      const keeper = group
-        .filter((todo) => !todo.completed && todo.recurrenceKey === targetKey)
-        .sort((left, right) =>
-          Number(isGeneratedScheduledTodo(left)) - Number(isGeneratedScheduledTodo(right))
-        )[0];
-      if (keeper) keeperByKey.set(targetKey, keeper);
-    }
+    const activeKeeper = group
+      .filter((todo) => !todo.completed && normalizeTodoRecurrenceSeries(todo.recurrenceSeries))
+      .sort(compareActiveOccurrences)[0];
+    const targetDate = activeKeeper
+      ? normalizeTodoRecurrenceSeries(activeKeeper.recurrenceSeries)?.occurrenceDate
+      : scheduledDates.find(
+          (occurrenceDate) =>
+            !completedKeys.has(createScheduledRecurrenceKey(seriesId, occurrenceDate))
+        );
 
     for (const todo of group) {
+      if (todo.completed || todo === activeKeeper) continue;
       const occurrence = normalizeTodoRecurrenceSeries(todo.recurrenceSeries);
-      if (!occurrence || todo.completed || occurrence.occurrenceDate < today) continue;
-      const recurrenceKey = createScheduledRecurrenceKey(seriesId, occurrence.occurrenceDate);
-      const isTargetKeeper = targetKeys.has(recurrenceKey) && keeperByKey.get(recurrenceKey) === todo;
+      const keeperOccurrence = normalizeTodoRecurrenceSeries(activeKeeper?.recurrenceSeries);
+      const duplicatesActiveDate = Boolean(
+        occurrence && keeperOccurrence && occurrence.occurrenceDate === keeperOccurrence.occurrenceDate
+      );
       if (
-        !isTargetKeeper &&
-        isGeneratedScheduledTodo(todo) &&
+        (isGeneratedScheduledTodo(todo) || duplicatesActiveDate) &&
         !todos.some((candidate) => candidate.parentId === todo.id)
       ) {
         removedTodoIds.add(todo.id);
       }
     }
 
-    for (const occurrenceDate of targetDateByWeekday.values()) {
-      const recurrenceKey = createScheduledRecurrenceKey(seriesId, occurrenceDate);
-      if (keeperByKey.has(recurrenceKey)) continue;
-      const nextTodo: TodoItem = {
-        id: createScheduledTodoId(seriesId, occurrenceDate),
-        priority: source.priority,
-        text: source.text,
-        completed: false,
-        createdAt: timestamp,
-        dueDate: occurrenceDate,
-        recurrence,
-        recurrenceSeries: {
-          id: seriesId,
-          anchorDate: series.anchorDate,
-          occurrenceDate
-        },
-        recurrenceKey
-      };
-      if (source.parentId) nextTodo.parentId = source.parentId;
-      const reminder = normalizeTodoReminder(source.reminder);
-      if (reminder) nextTodo.reminder = reminder;
-      if (version !== undefined) {
-        nextTodo.updatedAt = timestamp;
-        nextTodo.version = version;
-      }
-      created.push(nextTodo);
+    if (!activeKeeper && targetDate) {
+      created.push(createScheduledTodo(source, recurrence, series, targetDate, timestamp, version));
     }
   }
 
@@ -324,6 +278,47 @@ export function reconcileScheduledRecurringTodos(
     created,
     removedTodoIds: [...removedTodoIds]
   };
+}
+
+export function createNextScheduledTodoAfterSkip(
+  todo: TodoItem,
+  now = new Date(),
+  version?: number
+): TodoItem | null {
+  if (!isValid(now)) throw new Error("INVALID_RECURRENCE_RECONCILE_RANGE");
+  const recurrence = normalizeTodoRecurrence(todo.recurrence);
+  const series = normalizeTodoRecurrenceSeries(todo.recurrenceSeries);
+  if (!isScheduledRecurrence(recurrence) || !series) return null;
+
+  const nextRecurrence: TodoRecurrence & { weekdays: TodoWeekday[] } = {
+    ...recurrence,
+    weekdays: [...recurrence.weekdays],
+    skippedDates: [
+      ...new Set([...(recurrence.skippedDates ?? []), series.occurrenceDate])
+    ].sort()
+  };
+  const today = formatDateInTimeZone(now, nextRecurrence.timeZone ?? "UTC");
+  const afterOccurrence = addDaysToDateString(series.occurrenceDate, 1);
+  const fromDate = today > afterOccurrence ? today : afterOccurrence;
+  const searchDays = Math.max(
+    RECURRENCE_MATERIALIZATION_DAYS,
+    nextRecurrence.interval * 7 + 6
+  );
+  const [nextDate] = calculateScheduledRecurrenceDates(
+    series.anchorDate,
+    fromDate,
+    addDaysToDateString(fromDate, searchDays),
+    nextRecurrence
+  );
+  if (!nextDate) return null;
+  return createScheduledTodo(
+    todo,
+    nextRecurrence,
+    series,
+    nextDate,
+    now.toISOString(),
+    version
+  );
 }
 
 export function createLocalCompletionTimestamp(date = new Date()): string {
@@ -411,6 +406,51 @@ function compareSeriesSources(left: TodoItem, right: TodoItem): number {
   const leftDate = left.recurrenceSeries?.occurrenceDate ?? left.dueDate ?? "";
   const rightDate = right.recurrenceSeries?.occurrenceDate ?? right.dueDate ?? "";
   return leftDate.localeCompare(rightDate) || (left.createdAt ?? "").localeCompare(right.createdAt ?? "");
+}
+
+function compareActiveOccurrences(left: TodoItem, right: TodoItem): number {
+  const leftDate = left.recurrenceSeries?.occurrenceDate ?? left.dueDate ?? "";
+  const rightDate = right.recurrenceSeries?.occurrenceDate ?? right.dueDate ?? "";
+  const dateComparison = leftDate.localeCompare(rightDate);
+  if (dateComparison !== 0) return dateComparison;
+  return (
+    Number(isGeneratedScheduledTodo(left)) - Number(isGeneratedScheduledTodo(right)) ||
+    (left.createdAt ?? "").localeCompare(right.createdAt ?? "") ||
+    left.id.localeCompare(right.id)
+  );
+}
+
+function createScheduledTodo(
+  source: TodoItem,
+  recurrence: TodoRecurrence & { weekdays: TodoWeekday[] },
+  series: TodoRecurrenceSeries,
+  occurrenceDate: string,
+  timestamp: string,
+  version?: number
+): TodoItem {
+  const todo: TodoItem = {
+    id: createScheduledTodoId(series.id, occurrenceDate),
+    priority: source.priority,
+    text: source.text,
+    completed: false,
+    createdAt: timestamp,
+    dueDate: occurrenceDate,
+    recurrence,
+    recurrenceSeries: {
+      id: series.id,
+      anchorDate: series.anchorDate,
+      occurrenceDate
+    },
+    recurrenceKey: createScheduledRecurrenceKey(series.id, occurrenceDate)
+  };
+  if (source.parentId) todo.parentId = source.parentId;
+  const reminder = normalizeTodoReminder(source.reminder);
+  if (reminder) todo.reminder = reminder;
+  if (version !== undefined) {
+    todo.updatedAt = timestamp;
+    todo.version = version;
+  }
+  return todo;
 }
 
 function createScheduledTodoId(seriesId: string, occurrenceDate: string): string {

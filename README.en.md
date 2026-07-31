@@ -22,13 +22,17 @@ Markdown TodoList can use local Markdown files as its source of truth, or connec
 
 Download the latest version from [GitHub Releases](https://github.com/AXing567/MarkdownTodoList/releases/latest).
 
+Current stable release: **v0.8.2**.
+
 | Platform | File | Usage |
 | --- | --- | --- |
 | Windows | `Markdown TodoList <version>.exe` | Portable build; download and run without installation; use the exact filename shown in Releases |
 | Android | `MarkdownTodoList-android-debug-<version>.apk` | Android 7.0 or later; sideloading permission may be required |
-| Private sync server | `MarkdownTodoList-server-vps-<version>.tar.gz` | Optional; for syncing Windows and Android clients |
+| Private sync server | `MarkdownTodoList-server-vps-<version>-<build>.tar.gz` | Optional; for syncing Windows and Android clients |
 
 > The Windows portable executable is currently unsigned and may trigger a SmartScreen warning on first launch. The Android build is a debug APK intended for personal devices, not an app-store package.
+
+> **v0.8.2 update:** A multi-weekday recurrence series now keeps only one unfinished todo. An overdue occurrence remains active instead of accumulating later entries; completing it advances directly to the nearest valid date without backfilling dates missed while the app was unused.
 
 ## Features
 
@@ -45,7 +49,9 @@ Download the latest version from [GitHub Releases](https://github.com/AXing567/M
 
 - Daily, weekly, and monthly recurrence with configurable intervals
 - Multiple weekdays in one weekly rule, such as every Wednesday and Friday
-- Stop a series, skip an occurrence, and retain completed history
+- One active unfinished occurrence per series, with overdue work blocking later materialization
+- Completion advances to the nearest valid date without backfilling a long inactive period
+- Stop a series or delete and skip one occurrence; delete-this prepares the next occurrence while completed history remains intact
 - Remind on the due date, one day before, or three days before at a selected time
 - Android system notifications that are cancelled when a todo is completed, deleted, or no longer needs a reminder
 

@@ -4,6 +4,7 @@ import {
   calculateNextRecurrenceDate,
   createScheduledRecurrenceKey,
   createNextRecurringMetadata,
+  createNextScheduledTodoAfterSkip,
   createLocalCompletionTimestamp,
   normalizeTodoRecurrence,
   reconcileScheduledRecurringTodos
@@ -112,7 +113,7 @@ describe("recurrence", () => {
     ).toEqual(["2026-07-15", "2026-07-17", "2026-07-29", "2026-07-31"]);
   });
 
-  it("materializes independent occurrences without waiting for completion", () => {
+  it("keeps an overdue scheduled occurrence active without materializing another", () => {
     const recurrence = {
       unit: "week" as const,
       interval: 1,
@@ -142,49 +143,169 @@ describe("recurrence", () => {
       8
     );
 
-    expect(result.created.map((todo) => todo.dueDate)).toEqual([
-      "2026-07-17",
-      "2026-07-22"
-    ]);
-    expect(result.created.every((todo) => todo.reminder?.time === "09:00")).toBe(true);
-    expect(result.created.every((todo) => todo.completed === false)).toBe(true);
+    expect(result.todos).toEqual([source]);
+    expect(result.created).toEqual([]);
+    expect(result.removedTodoIds).toEqual([]);
   });
 
-  it("keeps only the nearest current or future occurrence for each weekday", () => {
+  it("materializes only the nearest date across all selected weekdays", () => {
+    const source = {
+      id: "source",
+      priority: "P1" as const,
+      text: "Submit report",
+      completed: true,
+      completedAt: "2026-07-15T09:00:00+08:00",
+      dueDate: "2026-07-15",
+      recurrence: {
+        unit: "week" as const,
+        interval: 1,
+        weekdays: [3 as const, 5 as const],
+        timeZone: "Asia/Shanghai"
+      },
+      recurrenceSeries: {
+        id: "series-report",
+        anchorDate: "2026-07-15",
+        occurrenceDate: "2026-07-15"
+      },
+      recurrenceKey: createScheduledRecurrenceKey("series-report", "2026-07-15"),
+      reminder: { offsetDays: 0 as const, time: "09:00" }
+    };
+
+    const result = reconcileScheduledRecurringTodos(
+      [source],
+      new Date("2026-07-16T00:00:00.000Z"),
+      8
+    );
+
+    expect(result.created.map((todo) => todo.dueDate)).toEqual(["2026-07-17"]);
+    expect(result.created[0]).toEqual(
+      expect.objectContaining({ completed: false, reminder: { offsetDays: 0, time: "09:00" } })
+    );
+  });
+
+  it("keeps only the nearest unfinished occurrence for the entire series", () => {
     const recurrence = {
       unit: "week" as const,
       interval: 1,
-      weekdays: [1] as const,
+      weekdays: [3, 5] as const,
       timeZone: "Asia/Shanghai"
     };
-    const todos = ["2026-07-20", "2026-07-27", "2026-08-03"].map(
+    const todos = ["2026-07-31", "2026-08-05", "2026-08-07"].map(
       (occurrenceDate, index) => ({
-        id: index === 0 ? "source" : `recurring-series-monday-${occurrenceDate.replaceAll("-", "")}`,
+        id: index === 0 ? "source" : `recurring-series-report-${occurrenceDate.replaceAll("-", "")}`,
         priority: "P2" as const,
-        text: "Fill report form",
+        text: "Submit report",
         completed: false,
         dueDate: occurrenceDate,
         recurrence: { ...recurrence, weekdays: [...recurrence.weekdays] },
         recurrenceSeries: {
-          id: "series-monday",
-          anchorDate: "2026-07-20",
+          id: "series-report",
+          anchorDate: "2026-07-31",
           occurrenceDate
         },
-        recurrenceKey: createScheduledRecurrenceKey("series-monday", occurrenceDate)
+        recurrenceKey: createScheduledRecurrenceKey("series-report", occurrenceDate)
       })
     );
 
     const result = reconcileScheduledRecurringTodos(
       todos,
-      new Date("2026-07-20T00:00:00.000Z")
+      new Date("2026-07-30T00:00:00.000Z")
     );
 
-    expect(result.todos.map((todo) => todo.dueDate)).toEqual(["2026-07-20"]);
+    expect(result.todos.map((todo) => todo.dueDate)).toEqual(["2026-07-31"]);
     expect(result.removedTodoIds).toEqual([
-      "recurring-series-monday-20260727",
-      "recurring-series-monday-20260803"
+      "recurring-series-report-20260805",
+      "recurring-series-report-20260807"
     ]);
     expect(result.created).toEqual([]);
+  });
+
+  it("converges duplicate anchor sources for the same occurrence date", () => {
+    const source = {
+      priority: "P1" as const,
+      text: "Submit report",
+      completed: false,
+      dueDate: "2026-07-31",
+      recurrence: {
+        unit: "week" as const,
+        interval: 1,
+        weekdays: [3 as const, 5 as const],
+        timeZone: "Asia/Shanghai"
+      },
+      recurrenceSeries: {
+        id: "series-duplicate",
+        anchorDate: "2026-07-31",
+        occurrenceDate: "2026-07-31"
+      },
+      recurrenceKey: "series-duplicate:2026-07-31"
+    };
+
+    const result = reconcileScheduledRecurringTodos(
+      [{ ...source, id: "source-a" }, { ...source, id: "source-b" }],
+      new Date("2026-07-30T00:00:00.000Z")
+    );
+
+    expect(result.todos.map((todo) => todo.id)).toEqual(["source-a"]);
+    expect(result.removedTodoIds).toEqual(["source-b"]);
+  });
+
+  it("does not accumulate scheduled occurrences while unused for a year", () => {
+    const recurrence = {
+      unit: "week" as const,
+      interval: 1,
+      weekdays: [3, 5] as const,
+      timeZone: "Asia/Shanghai"
+    };
+    const occurrenceDates = [
+      "2025-07-30",
+      "2025-08-01",
+      "2026-07-29",
+      "2026-07-31"
+    ];
+    const todos = occurrenceDates.map((occurrenceDate, index) => ({
+      id: index === 0
+        ? "source"
+        : `recurring-series-dormant-${occurrenceDate.replaceAll("-", "")}`,
+      priority: "P2" as const,
+      text: "Dormant report",
+      completed: false,
+      dueDate: occurrenceDate,
+      recurrence: { ...recurrence, weekdays: [...recurrence.weekdays] },
+      recurrenceSeries: {
+        id: "series-dormant",
+        anchorDate: "2025-07-30",
+        occurrenceDate
+      },
+      recurrenceKey: createScheduledRecurrenceKey("series-dormant", occurrenceDate)
+    }));
+
+    const migrated = reconcileScheduledRecurringTodos(
+      todos,
+      new Date("2026-07-30T00:00:00.000Z")
+    );
+    const oneYearLater = reconcileScheduledRecurringTodos(
+      migrated.todos,
+      new Date("2027-07-30T00:00:00.000Z")
+    );
+    const dormantKeeper = migrated.todos[0];
+    if (!dormantKeeper) throw new Error("Expected dormant series keeper");
+    const resumed = reconcileScheduledRecurringTodos(
+      [
+        {
+          ...dormantKeeper,
+          completed: true,
+          completedAt: "2026-07-30T09:00:00+08:00"
+        }
+      ],
+      new Date("2026-07-30T01:00:00.000Z")
+    );
+
+    expect(migrated.todos.map((todo) => todo.dueDate)).toEqual(["2025-07-30"]);
+    expect(migrated.removedTodoIds).toHaveLength(3);
+    expect(migrated.todos[0]?.recurrence?.skippedDates).toBeUndefined();
+    expect(oneYearLater.todos).toHaveLength(1);
+    expect(oneYearLater.created).toEqual([]);
+    expect(resumed.created.map((todo) => todo.dueDate)).toEqual(["2026-07-31"]);
   });
 
   it("preserves completed history and advances that weekday", () => {
@@ -224,8 +345,9 @@ describe("recurrence", () => {
       id: "source",
       priority: "P2" as const,
       text: "Submit report",
-      completed: false,
-      dueDate: "2026-07-17",
+      completed: true,
+      completedAt: "2026-07-15T09:00:00+08:00",
+      dueDate: "2026-07-15",
       recurrence: {
         unit: "week" as const,
         interval: 1,
@@ -235,18 +357,18 @@ describe("recurrence", () => {
       recurrenceSeries: {
         id: "series-report",
         anchorDate: "2026-07-15",
-        occurrenceDate: "2026-07-17"
+        occurrenceDate: "2026-07-15"
       },
-      recurrenceKey: createScheduledRecurrenceKey("series-report", "2026-07-17")
+      recurrenceKey: createScheduledRecurrenceKey("series-report", "2026-07-15")
     };
     const first = reconcileScheduledRecurringTodos(
       [{ ...source, recurrence: { ...source.recurrence, weekdays: [3, 5] } }],
-      new Date("2026-07-17T00:00:00.000Z"),
+      new Date("2026-07-16T00:00:00.000Z"),
       7
     );
     const second = reconcileScheduledRecurringTodos(
       first.todos,
-      new Date("2026-07-17T00:00:00.000Z"),
+      new Date("2026-07-16T00:00:00.000Z"),
       7
     );
 
@@ -255,6 +377,41 @@ describe("recurrence", () => {
     expect(new Set(second.todos.map((todo) => todo.recurrenceKey)).size).toBe(
       second.todos.length
     );
+  });
+
+  it("advances a deleted single occurrence and records the skipped date", () => {
+    const successor = createNextScheduledTodoAfterSkip(
+      {
+        id: "source",
+        priority: "P1",
+        text: "Submit report",
+        completed: false,
+        dueDate: "2026-07-31",
+        recurrence: {
+          unit: "week",
+          interval: 1,
+          weekdays: [3, 5],
+          timeZone: "Asia/Shanghai"
+        },
+        recurrenceSeries: {
+          id: "series-report",
+          anchorDate: "2026-07-31",
+          occurrenceDate: "2026-07-31"
+        },
+        recurrenceKey: "series-report:2026-07-31",
+        reminder: { offsetDays: 0, time: "09:00" }
+      },
+      new Date("2026-07-30T00:00:00.000Z")
+    );
+
+    expect(successor).toEqual(
+      expect.objectContaining({
+        dueDate: "2026-08-05",
+        recurrenceKey: "series-report:2026-08-05",
+        reminder: { offsetDays: 0, time: "09:00" }
+      })
+    );
+    expect(successor?.recurrence?.skippedDates).toEqual(["2026-07-31"]);
   });
 
   it("does not create a completion-driven successor for scheduled series", () => {

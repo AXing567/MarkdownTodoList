@@ -1,0 +1,11 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis\\spec\\backend\\database-guidelines.md", "reason": "Defines recurring persistence and reconciliation contracts"}
+{"file": ".trellis\\spec\\backend\\quality-guidelines.md", "reason": "Shared backend quality requirements"}
+{"file": ".trellis\\spec\\frontend\\quality-guidelines.md", "reason": "Calendar test and release verification requirements"}
+{"file": ".trellis\\spec\\guides\\cross-layer-thinking-guide.md", "reason": "Reconciliation removals span Markdown, snapshots, server writes, and reminders"}
+{"file": "src\\shared\\recurrence.ts", "reason": "Shared production implementation to modify"}
+{"file": "src\\shared\\recurrence.test.ts", "reason": "Direct recurrence regression patterns"}
+{"file": "src\\main\\markdownTodo.test.ts", "reason": "Markdown reconciliation integration patterns"}
+{"file": "src\\shared\\syncModel.test.ts", "reason": "Remote snapshot reconciliation patterns"}

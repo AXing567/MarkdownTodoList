@@ -96,8 +96,8 @@ default icon, or ship a single low-resolution ICO frame.
 
 * Run lint, typecheck, the complete test suite, and the production build.
 * Use only an isolated protocol-6 server and synthetic lists for UI QA. Verify
-  Wednesday/Friday materialization, independent completion, delete-this,
-  stop-series, and persistence after refresh.
+  single-active Wednesday/Friday materialization, overdue blocking, delete-this
+  advancement, stop-series, and persistence after refresh.
 * At 390px, assert no document overflow and seven weekday controls measuring at
   least 42 by 42px. Capture desktop and mobile screenshots.
 * Verify Android creates one weekly notification per selected weekday, falls

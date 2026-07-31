@@ -344,6 +344,7 @@ type TodoRecurrenceSeries = {
 };
 
 createNextRecurringMetadata(todo, completedAt): TodoDateMetadata | null
+createNextScheduledTodoAfterSkip(todo, now?, version?): TodoItem | null
 calculateNextRecurrenceDate(dueDate, completedAt, recurrence): string
 createLocalCompletionTimestamp(date?): string
 TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocument>
@@ -357,22 +358,27 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 * Markdown stores `recurrence`, `recurrenceSeries`, and `recurrenceKey` in the
   owning todo metadata comment. Remote snapshots and backups store the same
   fields on `TodoItem` without a migration.
-* A multi-weekday series keeps one nearest current/future occurrence per
-  selected weekday. Each occurrence has an independent due date, reminder,
-  completion state, overdue state, and deterministic key
-  `${seriesId}:${occurrenceDate}`.
-* Scheduled reconciliation searches the next 14 calendar days for candidates,
-  then retains only the nearest valid date for each selected weekday. Running
-  it repeatedly must not duplicate an occurrence or depend on another weekday
-  being completed.
-* Reconciliation preserves completed history, incomplete overdue work, the
-  anchor occurrence, and any occurrence that owns children. It removes only
-  surplus incomplete future derived occurrences and returns their IDs so local
-  Markdown and remote snapshots converge to the same set.
+* A scheduled series keeps one active unfinished occurrence across all selected
+  weekdays. Its deterministic key remains `${seriesId}:${occurrenceDate}`. An
+  unfinished overdue occurrence is still active and blocks later materialization.
+* Only when no unfinished occurrence exists does scheduled reconciliation search
+  the next 14 calendar days and materialize the nearest valid date across the
+  complete weekday set. Repeated reconciliation, reconnects, and server restarts
+  must leave at most one removable unfinished occurrence for the series.
+* Reconciliation preserves completed history, the earliest unfinished occurrence,
+  the anchor occurrence when it is the keeper, and any occurrence that owns
+  children. It removes surplus incomplete derived occurrences even when they are
+  overdue and returns their IDs so local Markdown and remote snapshots converge.
+  This compatibility cleanup must not add removed dates to `skippedDates`.
 * Deleting one series occurrence adds its `occurrenceDate` to every remaining
-  member's `skippedDates` before reconciliation. The deleted date must not be
+  member's `skippedDates` before reconciliation. If it is the only series member,
+  `createNextScheduledTodoAfterSkip` atomically carries the rule to the nearest
+  valid date after the deleted occurrence. The deleted date must not be
   materialized again. Stopping a series removes future occurrences while
   preserving the selected occurrence as a normal todo.
+* Leaving a series unfinished for any length of time never creates a backlog.
+  Completing its overdue keeper resumes at the nearest valid current/future date
+  and does not backfill dates missed while the app was unused.
 * Completing an incomplete recurring todo creates one incomplete successor. Its
   `createdAt` is the completion timestamp and its date is advanced until it is
   later than the local completion date. This legacy behavior remains for rules
@@ -398,12 +404,13 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 | Interval is outside 1..365 or not an integer | Reject with `INVALID_RECURRENCE` |
 | Weekday is outside 1..7, duplicated, or used by a non-weekly rule | Reject with `INVALID_RECURRENCE` |
 | `skippedDates` contains an invalid calendar date | Reject with `INVALID_RECURRENCE` |
-| Wednesday is incomplete when Friday arrives | Materialize and remind Friday independently |
-| Scheduled reconciliation is retried | Keep one occurrence for each series/date key |
-| Old Monday series contains today plus two later Mondays | Keep today and remove the two surplus future derived occurrences |
-| Nearest occurrence is completed | Preserve it as history and materialize the next valid date for that weekday |
-| Surplus future occurrence owns a child | Preserve the occurrence and child rather than deleting user data |
-| One occurrence is deleted | Persist its skipped date and do not recreate it |
+| Wednesday is incomplete when Friday arrives | Keep Wednesday as the only active todo; do not materialize Friday |
+| Scheduled reconciliation is retried | Keep at most one removable unfinished occurrence for the series |
+| Old series contains several overdue and future derived occurrences | Keep the earliest unfinished occurrence and remove safe surplus items without adding skipped dates |
+| Series remains unfinished for one year | Keep one overdue occurrence and create no backlog |
+| Overdue keeper is completed | Preserve it as history and materialize the nearest current/future valid date |
+| Surplus occurrence owns a child | Preserve the occurrence and child rather than deleting user data |
+| Only occurrence is deleted | Persist its skipped date on one newly materialized successor |
 | Source has a future due date | Advance from that due date |
 | Source due date is missing or stale | Advance from completion date to a future date |
 | Completion happens near local midnight | Use the offset-bearing local date, not the timestamp's UTC date |
@@ -421,9 +428,9 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 
 ### 6. Tests Required
 
-* `src/shared/recurrence.test.ts`: legacy date advancement, nearest-per-weekday
-  convergence, completed history, every-N-weeks behavior, skipped dates, and
-  invalid rules.
+* `src/shared/recurrence.test.ts`: legacy date advancement, single-active-series
+  convergence, one-year dormancy, completed history, every-N-weeks behavior,
+  skipped dates, and invalid rules.
 * `src/main/markdownTodo.test.ts`: idempotent materialization, surplus Markdown
   block removal, one-occurrence deletion, stop-series behavior, legacy
   completion, and nested recurrence.
@@ -439,6 +446,12 @@ complete; retries and other clients can create duplicates.
 
 Correct: make completion and successor insertion one persistence-layer mutation
 guarded by `recurrenceKey`.
+
+Wrong: materialize one unfinished todo per selected weekday or interpret
+compatibility cleanup as a user-requested skipped date.
+
+Correct: retain one active keeper for the entire series and reserve
+`skippedDates` for explicit delete-this operations.
 
 Wrong: generate completion with `toISOString()` and derive the recurrence date
 by slicing its UTC date on both the client and VPS.

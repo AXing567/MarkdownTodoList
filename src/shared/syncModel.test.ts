@@ -123,7 +123,7 @@ describe("syncModel", () => {
     ).toThrowError(expect.objectContaining({ code: "INVALID_RECURRENCE" }));
   });
 
-  it("materializes Wednesday and Friday independently", () => {
+  it("keeps one scheduled occurrence and advances completion or deletion", () => {
     let snapshot = applySyncOperation(createEmptySnapshot(), {
       id: "create-multi-weekday",
       type: "createList",
@@ -139,7 +139,7 @@ describe("syncModel", () => {
         todoId: "report-source",
         priority: "P1",
         text: "Submit report",
-        dueDate: "2026-07-15",
+        dueDate: "2026-07-17",
         recurrence: {
           unit: "week",
           interval: 1,
@@ -148,47 +148,44 @@ describe("syncModel", () => {
         },
         recurrenceSeries: {
           id: "series-report",
-          anchorDate: "2026-07-15",
-          occurrenceDate: "2026-07-15"
+          anchorDate: "2026-07-17",
+          occurrenceDate: "2026-07-17"
         },
         reminder: { offsetDays: 0, time: "09:00" }
       }
     });
 
-    expect(snapshot.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual([
-      "2026-07-15",
-      "2026-07-17",
-      "2026-07-22"
-    ]);
+    expect(snapshot.lists[0]?.todos.map((todo) => todo.dueDate)).toEqual(["2026-07-17"]);
 
     snapshot = applySyncOperation(snapshot, {
       id: "complete-wednesday",
       type: "toggleTodo",
-      createdAt: "2026-07-16T00:02:00.000Z",
+      createdAt: "2026-07-17T00:02:00.000Z",
       payload: {
         listId: "multi",
         todoId: "report-source",
         completed: true,
-        completedAt: "2026-07-16T08:02:00+08:00"
+        completedAt: "2026-07-17T08:02:00+08:00"
       }
     });
 
-    expect(snapshot.lists[0]?.todos.find((todo) => todo.dueDate === "2026-07-17")).toEqual(
-      expect.objectContaining({ completed: false, recurrenceKey: "series-report:2026-07-17" })
+    expect(snapshot.lists[0]?.todos.find((todo) => todo.dueDate === "2026-07-22")).toEqual(
+      expect.objectContaining({ completed: false, recurrenceKey: "series-report:2026-07-22" })
     );
 
-    const friday = snapshot.lists[0]?.todos.find((todo) => todo.dueDate === "2026-07-17");
-    if (!friday) throw new Error("Expected Friday occurrence");
+    const wednesday = snapshot.lists[0]?.todos.find((todo) => todo.dueDate === "2026-07-22");
+    if (!wednesday) throw new Error("Expected Wednesday occurrence");
     snapshot = applySyncOperation(snapshot, {
-      id: "delete-friday",
+      id: "delete-wednesday",
       type: "deleteTodo",
-      createdAt: "2026-07-16T00:03:00.000Z",
-      payload: { listId: "multi", todoId: friday.id }
+      createdAt: "2026-07-17T00:03:00.000Z",
+      payload: { listId: "multi", todoId: wednesday.id }
     });
-    expect(snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-07-17")).toBe(false);
+    expect(snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-07-22")).toBe(false);
+    expect(snapshot.lists[0]?.todos.some((todo) => todo.dueDate === "2026-07-24")).toBe(true);
     expect(
       snapshot.lists[0]?.todos.some((todo) =>
-        todo.recurrence?.skippedDates?.includes("2026-07-17")
+        todo.recurrence?.skippedDates?.includes("2026-07-22")
       )
     ).toBe(true);
 
@@ -212,10 +209,10 @@ describe("syncModel", () => {
     const recurrence = {
       unit: "week" as const,
       interval: 1,
-      weekdays: [1] as const,
+      weekdays: [1, 3] as const,
       timeZone: "Asia/Shanghai"
     };
-    const todos: TodoItem[] = ["2026-07-20", "2026-07-27", "2026-08-03"].map(
+    const todos: TodoItem[] = ["2026-07-20", "2026-07-22", "2026-07-27"].map(
       (occurrenceDate, index) => ({
         id: index === 0 ? "source" : `recurring-series-monday-${occurrenceDate.replaceAll("-", "")}`,
         priority: "P2",

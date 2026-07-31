@@ -493,7 +493,8 @@ describe("RemoteTodoApi", () => {
       anchorDate: "2026-07-15",
       occurrenceDate: "2026-07-17"
     });
-    expect(document.todos.some((todo) => todo.dueDate === "2026-07-22")).toBe(true);
+    expect(document.todos.filter((todo) => !todo.completed)).toHaveLength(1);
+    expect(document.todos.some((todo) => todo.dueDate === "2026-07-22")).toBe(false);
   });
 
   it("rejects rule review saves against a protocol 6 server before queueing", async () => {

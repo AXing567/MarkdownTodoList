@@ -25,13 +25,13 @@ afterEach(async () => {
 });
 
 describe("markdownTodo", () => {
-  it("materializes independent weekday occurrences in Markdown idempotently", async () => {
+  it("keeps one scheduled occurrence in Markdown and advances after deletion", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-16T00:00:00.000Z"));
     const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
 
     const first = await addTodoToFile(filePath, "P1", "Submit report", {
-      dueDate: "2026-07-15",
+      dueDate: "2026-07-17",
       recurrence: {
         unit: "week",
         interval: 1,
@@ -40,19 +40,15 @@ describe("markdownTodo", () => {
       },
       recurrenceSeries: {
         id: "series-report",
-        anchorDate: "2026-07-15",
-        occurrenceDate: "2026-07-15"
+        anchorDate: "2026-07-17",
+        occurrenceDate: "2026-07-17"
       },
-      recurrenceKey: "series-report:2026-07-15",
+      recurrenceKey: "series-report:2026-07-17",
       reminder: { offsetDays: 0, time: "09:00" }
     });
     const second = await readTodoFile(filePath);
 
-    expect(first.map((todo) => todo.dueDate)).toEqual([
-      "2026-07-15",
-      "2026-07-17",
-      "2026-07-22"
-    ]);
+    expect(first.map((todo) => todo.dueDate)).toEqual(["2026-07-17"]);
     expect(second).toHaveLength(first.length);
     await expect(readFile(filePath, "utf8")).resolves.toContain(
       '"recurrenceSeries":{"id":"series-report"'
@@ -62,11 +58,12 @@ describe("markdownTodo", () => {
     if (!friday) throw new Error("Expected Friday occurrence");
     const afterDelete = await deleteTodoFromFile(filePath, friday.id);
     expect(afterDelete.some((todo) => todo.dueDate === "2026-07-17")).toBe(false);
+    expect(afterDelete.map((todo) => todo.dueDate)).toEqual(["2026-07-22"]);
     expect(
       afterDelete.some((todo) => todo.recurrence?.skippedDates?.includes("2026-07-17"))
     ).toBe(true);
 
-    const source = afterDelete.find((todo) => todo.dueDate === "2026-07-15");
+    const source = afterDelete.find((todo) => todo.dueDate === "2026-07-22");
     if (!source) throw new Error("Expected source occurrence");
     const stopped = await updateTodoTextInFile(
       filePath,
@@ -90,7 +87,7 @@ describe("markdownTodo", () => {
         recurrence: {
           unit: "week",
           interval: 1,
-          weekdays: [1],
+          weekdays: [1, 3],
           timeZone: "Asia/Shanghai"
         },
         recurrenceSeries: {
@@ -101,15 +98,15 @@ describe("markdownTodo", () => {
         recurrenceKey: `series-monday:${occurrenceDate}`
       })} -->`;
     const filePath = await createTempTodoFile(
-      `# P0\n\n# P1\n\n# P2\n- [ ] Fill report form\n${metadata("2026-07-20")}\n- [ ] Fill report form\n${metadata("2026-07-27")}\n- [ ] Fill report form\n${metadata("2026-08-03")}\n`
+      `# P0\n\n# P1\n\n# P2\n- [ ] Fill report form\n${metadata("2026-07-20")}\n- [ ] Fill report form\n${metadata("2026-07-22")}\n- [ ] Fill report form\n${metadata("2026-07-27")}\n`
     );
 
     const todos = await readTodoFile(filePath);
     const content = await readFile(filePath, "utf8");
 
     expect(todos.map((todo) => todo.dueDate)).toEqual(["2026-07-20"]);
+    expect(content).not.toContain("2026-07-22");
     expect(content).not.toContain("2026-07-27");
-    expect(content).not.toContain("2026-08-03");
   });
   it("creates exactly one next occurrence when a recurring todo is completed", async () => {
     const filePath = await createTempTodoFile("# P0\n\n# P1\n\n# P2\n");
