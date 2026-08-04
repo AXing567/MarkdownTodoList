@@ -190,3 +190,36 @@ Applied the approved near-white desktop visual hierarchy, collapsed secondary de
 ### Next Steps
 
 - None - task complete
+
+
+## Session 6: Release v0.8.3 desktop focus and deadlines
+
+**Date**: 2026-08-04
+**Task**: Release v0.8.3 desktop focus and deadlines
+**Branch**: `main`
+
+### Summary
+
+Released v0.8.3 with the Windows floating focus queue, independent priority scrolling, collapsible subtask groups, same-day deadline countdowns, popover dismissal, and full editor expansion fixes. Updated bilingual README and version metadata, archived the four completed tasks, passed lint plus 246 tests and production builds, built Windows/Android clients, and published both verified assets to GitHub Release v0.8.3 without changing the sync protocol or VPS server.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6f742da` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
