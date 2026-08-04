@@ -1,0 +1,6 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Existing TodoReminder and due-date contracts"}
+esentation"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Todo edit controls, responsive layout, and due presentation UI"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "UI to persistence to Android scheduling flow"}

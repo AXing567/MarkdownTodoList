@@ -1,0 +1,475 @@
+html[data-renderer-view="floating"],
+html[data-renderer-view="floating"] body,
+html[data-renderer-view="floating"] #root {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.floating-focus-shell {
+  --floating-surface-opacity: 0.92;
+  width: 100%;
+  height: 100%;
+  padding: 7px;
+  color: #202124;
+  background: transparent;
+}
+
+.floating-focus-surface {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  border: 1px solid rgb(116 118 124 / 0.22);
+  border-radius: 8px;
+  background: rgb(249 249 251 / var(--floating-surface-opacity));
+  box-shadow: 0 18px 46px rgb(31 34 40 / 0.2), 0 2px 8px rgb(31 34 40 / 0.08);
+  backdrop-filter: blur(24px) saturate(1.28);
+  overflow: hidden;
+}
+
+.floating-focus-header {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 46px;
+  border-bottom: 1px solid rgb(116 118 124 / 0.14);
+  padding: 0 10px 0 13px;
+}
+
+.floating-window-drag {
+  -webkit-app-region: drag;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  align-self: stretch;
+  gap: 8px;
+  min-width: 0;
+  cursor: move;
+  user-select: none;
+}
+
+.floating-window-drag strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.floating-window-drag > span:last-child {
+  color: #777a80;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.floating-focus-mark {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #279486;
+  box-shadow: 0 0 0 3px rgb(39 148 134 / 0.12);
+}
+
+.floating-opacity-control,
+.floating-icon-button,
+.floating-opacity-popover,
+.floating-focus-error,
+.floating-focus-list,
+.floating-focus-row,
+.floating-check-button,
+.floating-subtodo-check {
+  -webkit-app-region: no-drag;
+}
+
+.floating-opacity-control {
+  position: relative;
+}
+
+.floating-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  border: 0;
+  border-radius: 7px;
+  padding: 0;
+  color: #686b72;
+  background: transparent;
+}
+
+.floating-icon-button:hover,
+.floating-icon-button:focus-visible {
+  color: #202124;
+  background: rgb(118 120 126 / 0.1);
+}
+
+.floating-opacity-popover {
+  position: absolute;
+  z-index: 20;
+  top: 35px;
+  right: 0;
+  display: grid;
+  gap: 9px;
+  width: 190px;
+  border: 1px solid rgb(116 118 124 / 0.18);
+  border-radius: 8px;
+  padding: 11px 12px 12px;
+  background: rgb(255 255 255 / 0.96);
+  box-shadow: 0 12px 30px rgb(31 34 40 / 0.16);
+}
+
+.floating-opacity-popover > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #5f6269;
+  font-size: 12px;
+}
+
+.floating-opacity-popover output {
+  color: #202124;
+  font-variant-numeric: tabular-nums;
+  font-weight: 620;
+}
+
+.floating-opacity-popover input[type="range"] {
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  accent-color: #278f83;
+}
+
+.floating-focus-error {
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  border-bottom: 1px solid rgb(178 60 49 / 0.12);
+  padding: 7px 10px;
+  color: #8d3028;
+  background: rgb(255 238 235 / 0.88);
+  font-size: 11px;
+}
+
+.floating-focus-error button {
+  width: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+}
+
+.floating-focus-list {
+  grid-row: 3;
+  min-height: 0;
+  padding: 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-color: rgb(118 120 126 / 0.35) transparent;
+  scrollbar-width: thin;
+}
+
+.floating-focus-row {
+  position: relative;
+  border-bottom: 1px solid rgb(116 118 124 / 0.12);
+  padding: 8px 5px;
+  background: transparent;
+  transition: background-color 170ms ease-out, opacity 170ms ease-out, transform 170ms ease-out;
+}
+
+.floating-focus-row.current {
+  margin: 0 0 5px;
+  border: 1px solid rgb(39 143 131 / 0.2);
+  border-radius: 8px;
+  padding: 10px 7px;
+  background: rgb(255 255 255 / calc(var(--floating-surface-opacity) * 0.58));
+  box-shadow: 0 4px 14px rgb(44 66 64 / 0.06);
+}
+
+.floating-focus-row.current + .floating-focus-row {
+  border-top: 0;
+}
+
+.floating-focus-row.dragging {
+  opacity: 0.42;
+}
+
+.floating-focus-row.drop-target {
+  box-shadow: inset 0 2px 0 #2c9488;
+}
+
+.floating-focus-row:focus-visible {
+  outline: 2px solid rgb(39 143 131 / 0.48);
+  outline-offset: -2px;
+}
+
+.floating-focus-row.departing {
+  pointer-events: none;
+  animation: floating-row-depart 420ms cubic-bezier(0.2, 0.8, 0.25, 1) forwards;
+}
+
+.floating-row-main {
+  display: grid;
+  grid-template-columns: 18px 28px minmax(0, 1fr) 30px;
+  align-items: start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.floating-focus-row.current .floating-row-main {
+  grid-template-columns: 18px 30px minmax(0, 1fr) 30px 30px;
+}
+
+.floating-drag-handle {
+  margin-top: 7px;
+  color: #a0a2a8;
+  cursor: grab;
+}
+
+.floating-focus-row:active .floating-drag-handle {
+  cursor: grabbing;
+}
+
+.floating-check-button,
+.floating-subtodo-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  color: #278f83;
+  background: transparent;
+}
+
+.floating-check-button {
+  width: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  margin-top: 1px;
+}
+
+.floating-check-button:hover:not(:disabled),
+.floating-subtodo-check:hover:not(:disabled) {
+  background: rgb(39 143 131 / 0.1);
+}
+
+.floating-check-button:disabled,
+.floating-subtodo-check:disabled {
+  opacity: 0.55;
+}
+
+.floating-pending-ring {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgb(39 143 131 / 0.25);
+  border-top-color: #278f83;
+  border-radius: 50%;
+  animation: floating-spin 700ms linear infinite;
+}
+
+.floating-row-content {
+  min-width: 0;
+  padding-top: 3px;
+}
+
+.floating-row-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.floating-row-title strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 590;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floating-focus-row.current .floating-row-title strong {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.42;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.floating-priority {
+  flex: 0 0 auto;
+  color: #777a80;
+  font-size: 9px;
+  font-weight: 720;
+}
+
+.floating-priority.priority-p0 {
+  color: #bf4a3f;
+}
+
+.floating-priority.priority-p1 {
+  color: #9a6a12;
+}
+
+.floating-priority.priority-p2 {
+  color: #34756e;
+}
+
+.floating-row-meta {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 3px;
+  color: #7a7d84;
+  font-size: 10px;
+}
+
+.floating-row-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floating-row-meta span:first-child {
+  flex: 1 1 auto;
+}
+
+.floating-due-date {
+  flex: 0 1 auto;
+}
+
+.floating-due-date.due-today,
+.floating-subtodo-due.due-today {
+  color: #8a6416;
+}
+
+.floating-due-date.due-overdue,
+.floating-subtodo-due.due-overdue {
+  color: #a34b50;
+}
+
+.floating-row-loading {
+  display: inline-block;
+  margin-top: 5px;
+  color: #8d9096;
+  font-size: 11px;
+}
+
+.floating-unpin-button {
+  grid-column: 4;
+}
+
+.floating-expand-button {
+  grid-column: 5;
+}
+
+.floating-subtodo-list {
+  display: grid;
+  gap: 1px;
+  margin: 7px 4px 0 50px;
+  border-top: 1px solid rgb(116 118 124 / 0.12);
+  padding-top: 6px;
+}
+
+.floating-subtodo {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  gap: 4px;
+  min-height: 29px;
+  color: #50535a;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.floating-subtodo-check {
+  width: 24px;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.floating-subtodo-content {
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.floating-subtodo-content > span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.floating-subtodo-due {
+  display: block;
+  margin-top: 1px;
+  color: #7a7d84;
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.floating-drop-end {
+  height: 18px;
+  border-radius: 6px;
+}
+
+.floating-drop-end:hover {
+  background: rgb(39 143 131 / 0.08);
+}
+
+.floating-focus-empty {
+  display: grid;
+  place-items: center;
+  gap: 7px;
+  min-height: 120px;
+  color: #85888e;
+  font-size: 11px;
+}
+
+.floating-focus-empty svg {
+  color: #3d9b8f;
+}
+
+@keyframes floating-row-depart {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  65% {
+    opacity: 0;
+    transform: translateY(-5px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes floating-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .floating-focus-row,
+  .floating-focus-row.departing,
+  .floating-pending-ring {
+    transition: none;
+    animation: none;
+  }
+
+  .floating-focus-row.departing {
+    opacity: 0;
+  }
+}

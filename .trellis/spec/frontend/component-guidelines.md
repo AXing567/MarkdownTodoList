@@ -34,7 +34,71 @@ Bad:
 </button>
 ```
 
-## Scenario: Desktop Todo-Only Scrolling
+## Scenario: Collapsible Subtask Groups
+
+### Scope / Trigger
+
+Use this interaction when a TodoList contains root todos with descendants.
+
+### Signatures
+
+```ts
+isSubtaskGroupExpanded(preferences, listId, parentId): boolean
+setAllSubtaskGroupsCollapsed(preferences, listId, collapsed): SubtaskViewPreferences
+setSubtaskGroupExpanded(preferences, listId, parentId, expanded): SubtaskViewPreferences
+filterTodosByExpandedSubtaskGroups(todos, allTodos, expandedRootIds): TodoItem[]
+```
+
+Storage key: `markdown-todolist.subtask-view-preferences.v1`.
+
+### Contracts
+
+* Default to every group expanded. The current-list toolbar action collapses
+  every group when any group is open, and expands every group when none are open.
+* Every root with children keeps a stable `completed/total` disclosure beside
+  its title. The control expands or collapses only that root's descendant family.
+* Opening the child-creation form expands its parent before focusing the draft.
+* Search temporarily reveals matching hidden children and required ancestors;
+  it does not overwrite the saved collapse preference.
+* The existing completed-child visibility action is available only while its
+  parent group is expanded. It remains independent session state.
+* Hidden descendants remain in the active document and in root-family drag,
+  completion, deletion, Markdown, synchronization, and backup operations.
+* Desktop controls remain visually quiet. At 980px and below, the per-parent
+  disclosure has at least a 44px touch target and must not cause horizontal
+  overflow.
+
+### Validation Matrix
+
+| Interaction | Expected behavior |
+|-------------|-------------------|
+| Collapse all across P0, P1, and P2 | Hide descendants while every root and progress count remains visible |
+| Expand parent A | Reveal only A's visible descendant family; B and C stay collapsed |
+| Restart or switch lists | Restore each list's device-local preference independently |
+| Search for a hidden child | Show and navigate to the child without changing stored collapse state |
+| Add a child to a collapsed parent | Expand the parent and keep the child input workflow active |
+| Drag a collapsed root | Move or reorder the complete family, including hidden descendants |
+| Malformed local storage | Fall back to fully expanded without throwing |
+| Width 390px | Keep title wrapping, disclosure touch target, and viewport width stable |
+
+### Tests Required
+
+* `subtaskViewPreferences.test.ts` covers collapse-all, per-parent overrides,
+  list isolation, valid round trips, malformed storage, write failure, and
+  descendant filtering.
+* Run lint, typecheck, the complete Vitest suite, and the production build.
+* Use isolated synthetic data to verify desktop and 390px interactions. Never
+  use production sync data for visual verification.
+
+### Wrong vs Correct
+
+Wrong: add `collapsed` to `TodoItem`, omit hidden children from family drag, or
+persist a temporary search expansion.
+
+Correct: store validated view preferences locally and filter only the renderer's
+visible projection while domain operations continue to use the full document.
+
+## Scenario: Independent Desktop Priority Scrolling
 
 ### Scope / Trigger
 
@@ -46,11 +110,21 @@ responsive breakpoint.
 * The desktop app shell owns the viewport height and prevents document scrolling.
 * The sidebar, workspace header, status, toolbar, search, priority headings, and
   quick-add forms remain visible.
-* `.priority-grid` is the single vertical scroll owner for all priority columns.
-  Do not add independent scrollbars to individual `.todo-list` elements.
-* `.priority-controls` is sticky inside the shared scroll container. Grid rows
-  use the longest column's max-content height so sticky controls are not cut off
-  by a viewport-height parent.
+* `.priority-grid` fills the remaining workspace and clips overflow. Its single
+  grid row and every `.priority-section` must use `min-height: 0` so content
+  cannot expand the desktop viewport.
+* Each `.todo-list` is an independent vertical scroll owner. Scrolling one list
+  must not change sibling list positions or the workspace position.
+* When a desktop list contains `.todo.editing`, switch that list from grid to a
+  column flex layout. Keep ordinary rows at the established 70px compact height,
+  make the editing row non-shrinking and max-content sized, and scroll it to the
+  top of its list when editing opens. The containing `.todo-list` remains the
+  scroll owner when the form is taller than the available column space.
+* `.priority-controls` remains a non-scrolling flex sibling above `.todo-list`,
+  keeping the heading and quick-add form visible without sticky positioning.
+* Desktop list scrollbars use a thin neutral thumb, transparent track, and no
+  arrow buttons. Hover and keyboard focus increase thumb contrast without
+  changing the list width or hiding the scroll affordance completely.
 * At 980px and below, remove fixed-height and sticky behavior and preserve the
   existing natural document scroll.
 * Review content and modal dialogs keep their own bounded scroll containers.
@@ -59,19 +133,23 @@ responsive breakpoint.
 
 | State | Expected behavior |
 |-------|-------------------|
-| Desktop with many todos | Only `.priority-grid.scrollTop` changes |
+| Desktop with many todos | Only the targeted `.todo-list.scrollTop` changes |
 | Desktop at list bottom | Last todos are visible and controls remain fixed |
 | Empty or no-match search | Columns fill the remaining workspace without a scrollbar |
-| Expanded edit or subtasks | Content expands inside the shared todo scroll area |
+| Expanded edit or subtasks | Content expands inside that priority's scroll area |
+| Open a todo editor below the fold | Move the complete editor to the list top without overlapping the next row |
+| Cross-priority drag | Source and destination lists remain usable scroll targets |
+| Hover or keyboard focus | The scrollbar thumb becomes clearer without layout shift |
 | Width 980px or 390px | Document scrolls and priority controls are not sticky |
 
 ### Wrong vs Correct
 
-Wrong: give P0, P1, and P2 separate scrollbars or intercept wheel events in
-JavaScript.
+Wrong: let `.priority-grid` or the document become the desktop scroll owner, or
+intercept wheel events in JavaScript.
 
-Correct: use one CSS overflow owner and sticky priority controls on desktop,
-then let the existing responsive flow take over on narrow screens.
+Correct: use one CSS overflow owner per `.todo-list`, keep its controls as a
+fixed flex sibling, then let the existing responsive flow take over on narrow
+screens.
 
 ## Scenario: Desktop Calm Workspace Presentation
 
@@ -96,6 +174,9 @@ responsive breakpoint.
   both date fields, every range, custom start/end dates, and completed-item
   visibility. At 980px and below, hide the summary and keep the complete filter
   controls statically visible.
+* Desktop `details` popovers close on an outside capture-phase `pointerdown` and
+  on `Escape`. A pointer target inside one popover keeps it open while closing
+  any other open popover. The always-visible mobile date controls are unchanged.
 * Keep undo visible as an icon command and move export, upload, local sync, and
   file-location actions into the desktop more menu. The same commands remain
   inline on narrow layouts.
@@ -113,7 +194,7 @@ responsive breakpoint.
 | State | Expected behavior |
 |-------|-------------------|
 | Width 1440px or 1280px | Near-white desktop workspace and three continuous priority surfaces |
-| Width 981px | Desktop disclosure, shared scroll, and three-column layout remain intact |
+| Width 981px | Desktop disclosure, independent column scrolling, and three-column layout remain intact |
 | Width 980px or 390px | Original expanded filters and natural mobile flow remain visible |
 | Date disclosure opened | Date field, range, custom dates, and completed toggle are all reachable |
 | Todo hover or keyboard focus | Metadata and secondary actions appear without moving the row |
@@ -127,13 +208,13 @@ responsive breakpoint.
   visual QA to production synchronization or local user Markdown files.
 * Verify keyboard focus for both `details` summaries, every popover action, the
   completed toggle, and todo metadata actions.
-* Verify shared scrolling, cross-priority family drag, search, custom dates,
+* Verify independent column scrolling, cross-priority family drag, search, custom dates,
   hidden completed todos, due markers, and reduced motion.
 
 ### Wrong vs Correct
 
 Wrong: apply global palette/card overrides that also flatten the mobile layout,
-hide due state, or give each priority list an independent scrollbar.
+hide due state, or allow todo content to expand the desktop viewport.
 
 Correct: contain the visual refresh at 981px and above, disclose secondary
 commands progressively, and preserve the existing domain and responsive state
@@ -569,11 +650,13 @@ type TodoDueDateState =
   | "completed";
 
 getTodoDueDatePresentation(
-  todo: Pick<TodoItem, "completed" | "dueDate">,
-  today?: string
+  todo: Pick<TodoItem, "completed" | "dueDate" | "reminder">,
+  today?: string,
+  now?: Date
 ): TodoDueDatePresentation
 
 getMillisecondsUntilNextLocalDay(now?: Date): number
+getMillisecondsUntilNextLocalMinute(now?: Date): number
 ```
 
 The imminent threshold is `TODO_DUE_IMMINENT_DAYS = 3` calendar days.
@@ -585,10 +668,17 @@ The imminent threshold is `TODO_DUE_IMMINENT_DAYS = 3` calendar days.
   subtask information remain in the metadata row.
 * Compare normalized `YYYY-MM-DD` calendar keys. Do not derive the countdown by
   dividing elapsed local milliseconds, because daylight-saving transitions can
-  change a local day length.
+  change a local day length. Only the same-day precise deadline distance uses
+  elapsed milliseconds.
 * More than three days away uses `截止 M月D日`. Three or two days away uses
   `剩 N 天 · M月D日`; tomorrow uses `明天截止 · M月D日`; today uses
   `今天截止 · M月D日`; overdue uses `已逾期 N 天 · M月D日`.
+* An incomplete todo due today with a same-day reminder uses that `HH:mm` as its
+  precise deadline. Show `今天 HH:mm 截止` plus remaining hours/minutes before it,
+  and overdue hours/minutes after it. A date-only todo keeps `今天截止` wording.
+* The edit form labels this opt-in control `截止时间`, shows only one time input,
+  defaults to `09:00`, and always writes `offsetDays: 0`. The existing reminder
+  delivery side effect remains attached to the saved deadline.
 * Include the year in the date label when the due year differs from the current
   year.
 * Only incomplete imminent, today, and overdue rows receive a three-pixel right
@@ -597,9 +687,10 @@ The imminent threshold is `TODO_DUE_IMMINENT_DAYS = 3` calendar days.
   feedback remain independent.
 * Completed todos always use the muted completed due state and never retain an
   urgency marker, regardless of the original due date.
-* Keep a renderer-local today key. Refresh it at the next local midnight and
-  when the app becomes visible or focused after background suspension. Schedule
-  from the next local midnight each time; do not use a fixed 24-hour interval.
+* Keep a renderer-local current time and today key. Refresh them on the next local
+  minute boundary and when the app becomes visible or focused after background
+  suspension. Recalculate the timeout after every tick; do not use a fixed
+  24-hour interval.
 
 ### Validation Matrix
 
@@ -609,11 +700,13 @@ The imminent threshold is `TODO_DUE_IMMINENT_DAYS = 3` calendar days.
 | Due in four or more days | Neutral absolute date, no marker |
 | Due in one through three days | Countdown wording and amber marker |
 | Due today | `今天截止` wording and orange marker |
+| Due today before a precise deadline | Remaining hours/minutes and orange marker |
+| Due today after a precise deadline | Overdue hours/minutes and red marker |
 | Incomplete and past due | `已逾期 N 天` wording and red marker |
 | Completed with any due date | Muted absolute date and no marker |
 | Child todo is urgent | Keep the left hierarchy border; urgency stays on the right |
 | Search/reminder/drag target is urgent | Preserve both independent visual states |
-| App crosses local midnight in background | Refresh wording and marker after wake |
+| App crosses a minute or local midnight in background | Refresh wording and marker after wake |
 | 390px viewport | Date line wraps without document-level horizontal overflow |
 
 ### Good / Bad Cases
@@ -628,7 +721,9 @@ search, reminder, hierarchy, and drag states.
 ### Tests Required
 
 * `dateReview.test.ts` covers every state, the three-day boundary, tomorrow,
-  overdue days, completed precedence, invalid dates, year crossing, and the
-  next-local-midnight delay.
+  overdue days, same-day remaining/overdue time, completed precedence, invalid
+  dates, year crossing, and next-local-midnight/minute delays.
+* `todoEdit.test.ts` asserts that enabled deadline times always create
+  `offsetDays: 0` and invalid or disabled values create no reminder.
 * Isolated UI verification covers desktop and 390px layouts plus coexistence
   with completed, child, search, reminder-target, and drag states.

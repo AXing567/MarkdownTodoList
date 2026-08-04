@@ -1,0 +1,53 @@
+{
+  "id": "independent-priority-scroll",
+  "name": "independent-priority-scroll",
+  "title": "Independent priority column scrolling",
+  "description": "Give each desktop priority column its own bounded todo scroll area while preserving mobile natural scrolling.",
+  "status": "completed",
+  "dev_type": "frontend",
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex-agent",
+  "assignee": "codex-agent",
+  "createdAt": "2026-08-04",
+  "completedAt": "2026-08-04",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "current_phase": 6,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "Desktop-only independent scrolling and refined neutral scrollbars implemented. Isolated geometry QA, 390px responsive QA, lint, typecheck, 231 tests, production build, portable preview packaging, and user visual approval completed.",
+  "meta": {}
+}

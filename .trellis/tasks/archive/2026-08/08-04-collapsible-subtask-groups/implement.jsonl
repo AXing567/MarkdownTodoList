@@ -1,0 +1,6 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Subtask disclosure controls and responsive UI contract"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Device-local validated view preferences and renderer filtering"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Renderer quality and test requirements"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Validated local-storage parsing and strict todo types"}

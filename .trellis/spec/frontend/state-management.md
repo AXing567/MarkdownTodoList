@@ -20,6 +20,15 @@ Use this spec for renderer state decisions.
   display preference. The global completed toggle reveals every matching
   completed todo, while a parent expansion reveals only that parent's completed
   children and continues to respect the active date filter.
+* Subtask group collapse is durable device-local view state under
+  `markdown-todolist.subtask-view-preferences.v1`. Validate the complete value
+  before use, scope preferences by TodoList ID, and write storage successfully
+  before replacing React state. This state must never enter `TodoItem`, Markdown,
+  the sync protocol, backups, or the VPS.
+* Apply subtask group filtering only after date/completion hierarchy filtering.
+  Search bypasses the saved collapse state so matching children and their
+  required ancestors remain visible. Drag, completion, deletion, and family
+  operations continue to use the complete active document.
 * The active date-filter field is renderer-only session state and defaults to
   `completedAt`. The `all` range applies no date restriction, so the default
   view still shows normal incomplete todos. The global completed-visibility
@@ -29,6 +38,9 @@ Use this spec for renderer state decisions.
   uses `searchTodoHierarchy` instead of date/completion filtering, includes
   completed matches, and adds only ancestor context for matching children.
   Search results must not enable drag reorder because they are a partial view.
+* Same-day deadline countdowns are renderer-only derived state. Refresh the
+  current local clock on minute boundaries and when the app becomes visible or
+  focused; never persist the rendered remaining/overdue duration.
 * Shortcut settings are durable device-local UI state under
   `markdown-todolist.shortcuts.v2`. Validate and write the complete settings
   object before replacing React state; malformed v2 storage may migrate a valid
@@ -48,6 +60,9 @@ Use this spec for renderer state decisions.
 | IPC failure | Show the returned user-facing message |
 | No lists | Show an empty state |
 | Global completed items hidden, one parent expanded | Show completed children only for that parent |
+| All subtask groups collapsed | Keep roots and progress counts visible while hiding every descendant |
+| One subtask group expanded after collapse-all | Reveal that root's complete visible descendant family only |
+| Stored subtask preference is malformed | Fall back to the default fully expanded presentation |
 | Search child text while date/completion filters hide it | Show the child and its parent context |
 | Completion-date mode while completed items are hidden | Hide completed matches except during the bounded completion animation or as ancestor context |
 | Search has no matches | Show a per-priority no-match empty state and `0` results |

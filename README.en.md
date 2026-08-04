@@ -22,7 +22,7 @@ Markdown TodoList can use local Markdown files as its source of truth, or connec
 
 Download the latest version from [GitHub Releases](https://github.com/AXing567/MarkdownTodoList/releases/latest).
 
-Current stable release: **v0.8.2**.
+Current stable release: **v0.8.3**.
 
 | Platform | File | Usage |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ Current stable release: **v0.8.2**.
 
 > The Windows portable executable is currently unsigned and may trigger a SmartScreen warning on first launch. The Android build is a debug APK intended for personal devices, not an app-store package.
 
-> **v0.8.2 update:** A multi-weekday recurrence series now keeps only one unfinished todo. An overdue occurrence remains active instead of accumulating later entries; completing it advances directly to the nearest valid date without backfilling dates missed while the app was unused.
+> **v0.8.3 update:** Adds a desktop floating focus queue, independent P0/P1/P2 scrolling, and collapsible subtask groups. Precise deadlines now show a live same-day remaining or overdue countdown in both the main window and the floating queue. Desktop popovers and the full todo editor have also been corrected. The sync protocol and VPS server are unchanged and require no upgrade.
 
 ## Features
 
@@ -40,9 +40,12 @@ Current stable release: **v0.8.2**.
 
 - Separate lists with P0, P1, and P2 priorities
 - Nested subtasks, completion state, and completed-item visibility controls
+- Collapse every subtask group at once or expand an individual group
 - Drag sorting, cross-priority moves, and one-click move to the top of a group
 - Editing, rapid deletion, undo, and `Ctrl+F` search
 - Created dates, completion timestamps, due dates, and date-range filters
+- A draggable always-on-top Windows focus queue with adjustable transparency
+- Independent desktop scrolling for P0, P1, and P2 with a complete expanding editor
 - Markdown import, export, and direct file management for local lists
 
 ### Recurrence and Reminders
@@ -52,7 +55,7 @@ Current stable release: **v0.8.2**.
 - One active unfinished occurrence per series, with overdue work blocking later materialization
 - Completion advances to the nearest valid date without backfilling a long inactive period
 - Stop a series or delete and skip one occurrence; delete-this prepares the next occurrence while completed history remains intact
-- Remind on the due date, one day before, or three days before at a selected time
+- Add a precise deadline time, show same-day remaining or overdue hours, and remind at the deadline
 - Android system notifications that are cancelled when a todo is completed, deleted, or no longer needs a reminder
 
 ### Reviews

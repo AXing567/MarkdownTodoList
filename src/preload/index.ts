@@ -1,5 +1,16 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  FloatingFocusApi,
+  FloatingFocusPreferences,
+  FloatingFocusSnapshot,
+  FloatingTodoProjection,
+  FloatingTodoReference,
+  FloatingTodoToggleRequest,
+  FloatingTodoToggleResult,
+  SetFloatingTodoExpandedRequest
+} from "../shared/floatingFocus";
+import { floatingFocusChannels } from "../shared/floatingFocus";
+import type {
   AddTodoRequest,
   CreateTodoListRequest,
   DeleteTodoRequest,
@@ -42,4 +53,55 @@ const todoApi: TodoApi = {
     ipcRenderer.invoke("todo:write-local-mirror", request)
 };
 
+const floatingFocusApi: FloatingFocusApi = {
+  getPreferences: () => ipcRenderer.invoke(floatingFocusChannels.getPreferences),
+  getSnapshot: () => ipcRenderer.invoke(floatingFocusChannels.getSnapshot),
+  addTodo: (ref: FloatingTodoReference) =>
+    ipcRenderer.invoke(floatingFocusChannels.addTodo, ref),
+  removeTodo: (ref: FloatingTodoReference) =>
+    ipcRenderer.invoke(floatingFocusChannels.removeTodo, ref),
+  replaceItems: (items: FloatingTodoReference[]) =>
+    ipcRenderer.invoke(floatingFocusChannels.replaceItems, items),
+  setExpanded: (request: SetFloatingTodoExpandedRequest) =>
+    ipcRenderer.invoke(floatingFocusChannels.setExpanded, request),
+  setOpacity: (opacity: number) =>
+    ipcRenderer.invoke(floatingFocusChannels.setOpacity, opacity),
+  publishProjection: (todos: FloatingTodoProjection[]) =>
+    ipcRenderer.invoke(floatingFocusChannels.publishProjection, todos),
+  requestToggle: (request: FloatingTodoToggleRequest) =>
+    ipcRenderer.invoke(floatingFocusChannels.requestToggle, request),
+  reportToggleResult: (result: FloatingTodoToggleResult) =>
+    ipcRenderer.invoke(floatingFocusChannels.reportToggleResult, result),
+  subscribeToPreferences: (listener) =>
+    subscribeToFloatingFocusEvent<FloatingFocusPreferences>(
+      floatingFocusChannels.preferencesChanged,
+      listener
+    ),
+  subscribeToSnapshot: (listener) =>
+    subscribeToFloatingFocusEvent<FloatingFocusSnapshot>(
+      floatingFocusChannels.snapshotChanged,
+      listener
+    ),
+  subscribeToToggleRequests: (listener) =>
+    subscribeToFloatingFocusEvent<FloatingTodoToggleRequest>(
+      floatingFocusChannels.toggleRequested,
+      listener
+    ),
+  subscribeToToggleResults: (listener) =>
+    subscribeToFloatingFocusEvent<FloatingTodoToggleResult>(
+      floatingFocusChannels.toggleResult,
+      listener
+    )
+};
+
 contextBridge.exposeInMainWorld("todoApi", todoApi);
+contextBridge.exposeInMainWorld("floatingFocusApi", floatingFocusApi);
+
+function subscribeToFloatingFocusEvent<T>(
+  channel: string,
+  listener: (value: T) => void
+): () => void {
+  const eventListener = (_event: Electron.IpcRendererEvent, value: T) => listener(value);
+  ipcRenderer.on(channel, eventListener);
+  return () => ipcRenderer.removeListener(channel, eventListener);
+}

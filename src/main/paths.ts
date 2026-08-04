@@ -23,6 +23,10 @@ export function getRuleReviewsPath(): string {
   return join(dataDir, "rule-reviews.json");
 }
 
+export function getFloatingFocusPreferencesPath(): string {
+  return join(app.getPath("userData"), "floating-focus.json");
+}
+
 export function getLocalMirrorDir(): string {
   const mirrorDir = join(app.getPath("documents"), "Markdown TodoList Backup");
   mkdirSync(mirrorDir, { recursive: true });

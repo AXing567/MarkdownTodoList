@@ -1,4 +1,5 @@
 import type { TodoItem } from "../../shared/todoTypes";
+import { calculateTodoReminderAt } from "../../shared/reminder";
 
 export type TodoDateFilter = "all" | "today" | "week" | "month" | "custom";
 export type TodoDateFilterField = "completedAt" | "createdAt";
@@ -68,8 +69,9 @@ export function getTodoDateKey(value?: string): string | null {
 }
 
 export function getTodoDueDatePresentation(
-  todo: Pick<TodoItem, "completed" | "dueDate">,
-  today = getTodayDateKey()
+  todo: Pick<TodoItem, "completed" | "dueDate" | "reminder">,
+  today = getTodayDateKey(),
+  now = new Date()
 ): TodoDueDatePresentation {
   const dueDate = getTodoDateKey(todo.dueDate);
   const todayDate = getTodoDateKey(today);
@@ -90,6 +92,18 @@ export function getTodoDueDatePresentation(
     };
   }
   if (daysFromToday === 0) {
+    const deadlineReminder = todo.reminder?.offsetDays === 0 ? todo.reminder : null;
+    if (deadlineReminder) {
+      const deadlineAt = calculateTodoReminderAt(dueDate, deadlineReminder);
+      if (deadlineAt) {
+        const millisecondsRemaining = deadlineAt.getTime() - now.getTime();
+        return {
+          state: millisecondsRemaining < 0 ? "overdue" : "today",
+          label: `今天 ${deadlineReminder.time} 截止 · ${formatDeadlineDistance(millisecondsRemaining)}`,
+          daysFromToday
+        };
+      }
+    }
     return { state: "today", label: `今天截止 · ${dateLabel}`, daysFromToday };
   }
   if (daysFromToday <= TODO_DUE_IMMINENT_DAYS) {
@@ -109,6 +123,12 @@ export function getMillisecondsUntilNextLocalDay(now = new Date()): number {
   const nextDay = new Date(now.getTime());
   nextDay.setHours(24, 0, 0, 0);
   return Math.max(1, nextDay.getTime() - now.getTime());
+}
+
+export function getMillisecondsUntilNextLocalMinute(now = new Date()): number {
+  const nextMinute = new Date(now.getTime());
+  nextMinute.setSeconds(60, 0);
+  return Math.max(1, nextMinute.getTime() - now.getTime());
 }
 
 export function matchesDateFilter(
@@ -317,4 +337,22 @@ function formatDueDateLabel(dateKey: string, todayDate: string): string {
   const day = Number(dayText);
   const yearPrefix = dateKey.slice(0, 4) === todayDate.slice(0, 4) ? "" : `${year}年`;
   return `${yearPrefix}${month}月${day}日`;
+}
+
+function formatDeadlineDistance(millisecondsRemaining: number): string {
+  if (millisecondsRemaining > 0) {
+    if (millisecondsRemaining < 3_600_000) {
+      const minutes = Math.max(1, Math.ceil(millisecondsRemaining / 60_000));
+      return `剩余 ${minutes} 分钟`;
+    }
+    return `剩余 ${Math.ceil(millisecondsRemaining / 3_600_000)} 小时`;
+  }
+  if (millisecondsRemaining === 0) return "已到截止时间";
+
+  const elapsed = Math.abs(millisecondsRemaining);
+  if (elapsed < 3_600_000) {
+    const minutes = Math.max(1, Math.floor(elapsed / 60_000));
+    return `已逾期 ${minutes} 分钟`;
+  }
+  return `已逾期 ${Math.floor(elapsed / 3_600_000)} 小时`;
 }

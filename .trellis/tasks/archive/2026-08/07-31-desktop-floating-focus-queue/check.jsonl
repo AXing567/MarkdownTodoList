@@ -1,0 +1,16 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/frontend/floating-focus-queue.md", "reason": "Authoritative cross-window and device-local contract"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Desktop todo actions, context menu, motion, and responsive UI rules"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Canonical TodoApi state and device-local UI boundaries"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "Renderer stateful bridge extraction rules"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Strict shared IPC contracts and TodoApi behavior"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Device-local JSON persistence and atomic-write conventions"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Electron IPC error behavior"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Required checks and renderer restrictions"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Required main-process checks"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Main-preload-renderer data-flow verification"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing mutation and persistence patterns"}
+{"file": "src/main/localMirrorFiles.ts", "reason": "Atomic serialized local file persistence pattern"}
+{"file": "src/renderer/src/App.tsx", "reason": "Existing canonical todo mutation and context-action pattern"}
+{"file": "src/preload/index.ts", "reason": "Existing typed preload bridge pattern"}

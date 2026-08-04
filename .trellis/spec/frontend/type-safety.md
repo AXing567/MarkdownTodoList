@@ -78,8 +78,10 @@ generateAiReview(summary, { endpoint, model, apiKey, prompt }): Promise<string>
   timestamp. Completed visibility remains controlled by `showCompleted`; the
   filter never infers completion metadata for legacy todos. Due dates remain
   independent `YYYY-MM-DD` strings.
-* Reminder editing is opt-in and available only in the todo edit form. A rule
-  requires a due date and uses one of the shared offsets plus a local `HH:mm`.
+* Deadline-time editing is opt-in and available only in the todo edit form. It
+  requires a due date, accepts a local `HH:mm`, and always creates the existing
+  reminder contract with `offsetDays: 0`. The protocol union remains unchanged;
+  the renderer simply no longer exposes offset selection.
 * Build update requests conditionally: omit an unchanged reminder, send `null`
   when disabling it, and clear it whenever the due date is cleared.
 * The local review always works without AI configuration.

@@ -1,8 +1,23 @@
 import { app, BrowserWindow } from "electron";
 import { join } from "node:path";
 import { registerIpcHandlers } from "./ipc";
+import {
+  FloatingFocusController,
+  registerFloatingFocusIpcHandlers
+} from "./floatingFocusController";
+import { createFloatingFocusStore } from "./floatingFocusStore";
+import { getFloatingFocusPreferencesPath } from "./paths";
+
+let mainWindow: BrowserWindow | null = null;
+let floatingFocusController: FloatingFocusController | null = null;
+let shutdownStarted = false;
 
 function createWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    return;
+  }
   const window = new BrowserWindow({
     width: 1180,
     height: 760,
@@ -14,8 +29,15 @@ function createWindow(): void {
       preload: join(__dirname, "../preload/index.js"),
       sandbox: false,
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      backgroundThrottling: false
     }
+  });
+  mainWindow = window;
+  floatingFocusController?.attachMainWindow(window);
+  window.on("closed", () => {
+    floatingFocusController?.detachMainWindow(window);
+    if (mainWindow === window) mainWindow = null;
   });
 
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
@@ -26,19 +48,37 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  floatingFocusController = new FloatingFocusController(
+    createFloatingFocusStore(getFloatingFocusPreferencesPath()),
+    {
+      preloadPath: join(__dirname, "../preload/index.js"),
+      rendererFilePath: join(__dirname, "../renderer/index.html"),
+      ...(!app.isPackaged && process.env.ELECTRON_RENDERER_URL
+        ? { rendererUrl: process.env.ELECTRON_RENDERER_URL }
+        : {})
+    }
+  );
   registerIpcHandlers();
+  registerFloatingFocusIpcHandlers(floatingFocusController);
   createWindow();
+  await floatingFocusController.initialize();
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    createWindow();
+    floatingFocusController?.showIfNeeded();
   });
 });
 
+app.on("before-quit", (event) => {
+  if (shutdownStarted || !floatingFocusController) return;
+  event.preventDefault();
+  shutdownStarted = true;
+  void floatingFocusController.shutdown().finally(() => app.quit());
+});
+
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
+  if (!shutdownStarted && process.platform !== "darwin") {
     app.quit();
   }
 });

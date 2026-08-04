@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { isPointerTargetOutsideElement } from "./todoEdit";
+import { createDeadlineReminder, isPointerTargetOutsideElement } from "./todoEdit";
+
+describe("deadline reminder", () => {
+  it("always creates a same-day reminder for a valid deadline time", () => {
+    expect(createDeadlineReminder(true, "09:00")).toEqual({
+      offsetDays: 0,
+      time: "09:00"
+    });
+  });
+
+  it("returns null when disabled or when the time is invalid", () => {
+    expect(createDeadlineReminder(false, "09:00")).toBeNull();
+    expect(createDeadlineReminder(true, "25:00")).toBeNull();
+  });
+});
 
 describe("todoEdit", () => {
   it("distinguishes pointer targets inside and outside the edit container", () => {

@@ -6,6 +6,7 @@ import {
   DEFAULT_TODO_DATE_FILTER_FIELD,
   filterTodoHierarchy,
   getMillisecondsUntilNextLocalDay,
+  getMillisecondsUntilNextLocalMinute,
   getTodoDueDatePresentation,
   matchesDateFilter,
   searchTodoHierarchy
@@ -60,6 +61,50 @@ describe("dateReview", () => {
     expect(getMillisecondsUntilNextLocalDay(new Date(2026, 6, 27, 23, 59, 30))).toBe(
       30_000
     );
+    expect(getMillisecondsUntilNextLocalMinute(new Date(2026, 6, 27, 12, 34, 59, 250))).toBe(
+      750
+    );
+  });
+
+  it("shows a same-day deadline countdown and switches to hourly overdue wording", () => {
+    const todo: TodoItem = {
+      id: "deadline",
+      priority: "P0",
+      text: "Deadline",
+      completed: false,
+      dueDate: "2026-07-27",
+      reminder: { offsetDays: 0, time: "09:00" }
+    };
+
+    expect(
+      getTodoDueDatePresentation(todo, todo.dueDate, new Date(2026, 6, 27, 7, 0))
+    ).toMatchObject({ state: "today", label: "今天 09:00 截止 · 剩余 2 小时" });
+    expect(
+      getTodoDueDatePresentation(todo, todo.dueDate, new Date(2026, 6, 27, 8, 42))
+    ).toMatchObject({ state: "today", label: "今天 09:00 截止 · 剩余 18 分钟" });
+    expect(
+      getTodoDueDatePresentation(todo, todo.dueDate, new Date(2026, 6, 27, 9, 0))
+    ).toMatchObject({ state: "today", label: "今天 09:00 截止 · 已到截止时间" });
+    expect(
+      getTodoDueDatePresentation(todo, todo.dueDate, new Date(2026, 6, 27, 9, 18))
+    ).toMatchObject({ state: "overdue", label: "今天 09:00 截止 · 已逾期 18 分钟" });
+    expect(
+      getTodoDueDatePresentation(todo, todo.dueDate, new Date(2026, 6, 27, 11, 0))
+    ).toMatchObject({ state: "overdue", label: "今天 09:00 截止 · 已逾期 2 小时" });
+  });
+
+  it("does not show a deadline countdown after the todo is completed", () => {
+    expect(
+      getTodoDueDatePresentation(
+        {
+          completed: true,
+          dueDate: "2026-07-27",
+          reminder: { offsetDays: 0, time: "09:00" }
+        },
+        "2026-07-27",
+        new Date(2026, 6, 27, 8, 0)
+      )
+    ).toMatchObject({ state: "completed", label: "截止 7月27日" });
   });
 
   it("matches creation dates for today, week, month, and custom filters", () => {
