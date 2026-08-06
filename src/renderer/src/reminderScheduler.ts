@@ -5,13 +5,18 @@ import {
   calculateTodoReminderAt,
   createTodoReminderSignature
 } from "../../shared/reminder";
-import type { TodoListDocument } from "../../shared/todoTypes";
+import {
+  calculateNextRecurrenceDate,
+  normalizeTodoRecurrence
+} from "../../shared/recurrence";
+import type { TodoItem, TodoListDocument } from "../../shared/todoTypes";
 
 type ReminderRegistryEntry = {
   notificationId: number;
   signature: string;
   todoId?: string;
   seriesId?: string;
+  recurrenceTodoId?: string;
 };
 
 type ReminderRegistry = Record<string, ReminderRegistryEntry>;
@@ -25,7 +30,8 @@ export type TodoReminderNotification = {
   todoId: string;
   catchUp: boolean;
   repeat?: {
-    weekday: Weekday;
+    weekday?: Weekday;
+    day?: number;
     hour: number;
     minute: number;
   };
@@ -71,6 +77,7 @@ export type TodoReminderTarget = {
 
 const reminderRegistryStorageKey = "markdown-todolist.reminder-registry.v1";
 const reminderChannelId = "todo-reminders";
+const rollingRecurrenceReminderCount = 18;
 let reminderMutationQueue: Promise<void> = Promise.resolve();
 
 export function isAndroidReminderPlatform(): boolean {
@@ -144,7 +151,7 @@ async function reconcileTodoListRemindersInternal(
 
   for (const [key, entry] of Object.entries(registry)) {
     if (!key.startsWith(listPrefix)) continue;
-    if (entry.seriesId) continue;
+    if (entry.seriesId || entry.recurrenceTodoId) continue;
     const todoId = entry.todoId ?? key.slice(listPrefix.length);
     const todo = document.todos.find((item) => item.id === todoId);
     if (
@@ -263,10 +270,109 @@ async function reconcileTodoListRemindersInternal(
     delete registry[key];
   }
 
+  const desiredRecurringKeys = new Set<string>();
+  const recurringTodoIds = new Set<string>();
+  for (const todo of document.todos) {
+    const recurrence = normalizeTodoRecurrence(todo.recurrence);
+    if (todo.completed || !todo.dueDate || !todo.reminder || !recurrence) continue;
+    if (
+      todo.recurrenceSeries &&
+      recurrence.unit === "week" &&
+      recurrence.interval === 1 &&
+      recurrence.weekdays?.length
+    ) {
+      continue;
+    }
+
+    const hour = Number(todo.reminder.time.slice(0, 2));
+    const minute = Number(todo.reminder.time.slice(3, 5));
+    if (!Number.isInteger(hour) || !Number.isInteger(minute)) continue;
+    recurringTodoIds.add(todo.id);
+
+    if (recurrence.unit === "day" && recurrence.interval === 1) {
+      const key = `${listPrefix}recurring:${todo.id}:day`;
+      desiredRecurringKeys.add(key);
+      await reconcileRecurringNotification({
+        document,
+        todo,
+        key,
+        signature: ["day", todo.reminder.time, todo.text].join(":"),
+        repeat: { hour, minute },
+        registry,
+        pendingIds,
+        driver,
+        now
+      });
+      continue;
+    }
+
+    const monthlyDay = recurrence.dayOfMonth ?? Number(todo.dueDate.slice(8, 10));
+    if (
+      recurrence.unit === "month" &&
+      recurrence.interval === 1 &&
+      todo.reminder.offsetDays === 0 &&
+      Number.isInteger(monthlyDay) &&
+      monthlyDay >= 1 &&
+      monthlyDay <= 28
+    ) {
+      const key = `${listPrefix}recurring:${todo.id}:month`;
+      desiredRecurringKeys.add(key);
+      await reconcileRecurringNotification({
+        document,
+        todo,
+        key,
+        signature: ["month", monthlyDay, todo.reminder.time, todo.text].join(":"),
+        repeat: { day: monthlyDay, hour, minute },
+        registry,
+        pendingIds,
+        driver,
+        now
+      });
+      continue;
+    }
+
+    for (const occurrenceDate of calculateRollingRecurrenceDates(todo, now)) {
+      const reminderAt = calculateTodoReminderAt(occurrenceDate, todo.reminder);
+      if (!reminderAt) continue;
+      const key = `${listPrefix}recurring:${todo.id}:${occurrenceDate}`;
+      desiredRecurringKeys.add(key);
+      await reconcileRecurringNotification({
+        document,
+        todo,
+        key,
+        signature: ["rolling", occurrenceDate, todo.reminder.time, todo.text].join(":"),
+        at: reminderAt,
+        registry,
+        pendingIds,
+        driver,
+        now
+      });
+    }
+  }
+
+  for (const [key, entry] of Object.entries(registry)) {
+    if (
+      !key.startsWith(listPrefix) ||
+      !entry.recurrenceTodoId ||
+      desiredRecurringKeys.has(key)
+    ) {
+      continue;
+    }
+    if (pendingIds.has(entry.notificationId)) await driver.cancel([entry.notificationId]);
+    delete registry[key];
+  }
+
   for (const todo of document.todos) {
     if (todo.completed || !todo.dueDate || !todo.reminder) continue;
     const todoKey = `${listPrefix}${todo.id}`;
     const existingTodoNotification = registry[todoKey];
+    if (recurringTodoIds.has(todo.id)) {
+      if (existingTodoNotification && pendingIds.has(existingTodoNotification.notificationId)) {
+        await driver.cancel([existingTodoNotification.notificationId]);
+      }
+      delete registry[todoKey];
+      continue;
+    }
     if (
       todo.recurrenceSeries &&
       skippedSeriesDates.get(todo.recurrenceSeries.id)?.has(todo.dueDate)
@@ -406,6 +512,69 @@ export function createTodoReminderNotificationId(key: string): number {
   return (hash >>> 0) & 0x7fffffff || 1;
 }
 
+async function reconcileRecurringNotification(options: {
+  document: TodoListDocument;
+  todo: TodoItem;
+  key: string;
+  signature: string;
+  at?: Date;
+  repeat?: TodoReminderNotification["repeat"];
+  registry: ReminderRegistry;
+  pendingIds: Set<number>;
+  driver: TodoReminderDriver;
+  now: Date;
+}): Promise<void> {
+  const notificationId = createTodoReminderNotificationId(options.key);
+  const existing = options.registry[options.key];
+  const notification: TodoReminderNotification = {
+    id: notificationId,
+    title: options.document.name,
+    body: options.todo.text,
+    at: options.at ?? options.now,
+    listId: options.document.id,
+    todoId: options.todo.id,
+    catchUp: false,
+    ...(options.repeat ? { repeat: options.repeat } : {})
+  };
+
+  if (existing?.signature === options.signature) {
+    if (!options.pendingIds.has(existing.notificationId)) {
+      await options.driver.schedule(notification);
+    }
+    return;
+  }
+  if (existing && options.pendingIds.has(existing.notificationId)) {
+    await options.driver.cancel([existing.notificationId]);
+  }
+  await options.driver.schedule(notification);
+  options.registry[options.key] = {
+    notificationId,
+    signature: options.signature,
+    todoId: options.todo.id,
+    recurrenceTodoId: options.todo.id
+  };
+}
+
+function calculateRollingRecurrenceDates(todo: TodoItem, now: Date): string[] {
+  const recurrence = normalizeTodoRecurrence(todo.recurrence);
+  if (!recurrence || !todo.dueDate || !todo.reminder) return [];
+
+  const dates: string[] = [];
+  let occurrenceDate = todo.dueDate;
+  for (let attempts = 0; attempts < 5000 && dates.length < rollingRecurrenceReminderCount; attempts += 1) {
+    const reminderAt = calculateTodoReminderAt(occurrenceDate, todo.reminder);
+    if (reminderAt && reminderAt.getTime() > now.getTime()) dates.push(occurrenceDate);
+    const nextDate = calculateNextRecurrenceDate(
+      occurrenceDate,
+      `${occurrenceDate}T23:59:59`,
+      recurrence
+    );
+    if (nextDate <= occurrenceDate) break;
+    occurrenceDate = nextDate;
+  }
+  return dates;
+}
+
 const androidReminderDriver: TodoReminderDriver = {
   async getPendingIds() {
     const result = await LocalNotifications.getPending();
@@ -425,7 +594,10 @@ const androidReminderDriver: TodoReminderDriver = {
           schedule: notification.repeat
             ? {
                 on: {
-                  weekday: notification.repeat.weekday,
+                  ...(notification.repeat.weekday
+                    ? { weekday: notification.repeat.weekday }
+                    : {}),
+                  ...(notification.repeat.day ? { day: notification.repeat.day } : {}),
                   hour: notification.repeat.hour,
                   minute: notification.repeat.minute,
                   second: 0
@@ -484,6 +656,7 @@ function readReminderRegistry(storage: ReminderStorage): ReminderRegistry {
         signature?: unknown;
         todoId?: unknown;
         seriesId?: unknown;
+        recurrenceTodoId?: unknown;
       };
       if (
         Number.isInteger(candidate.notificationId) &&
@@ -494,7 +667,10 @@ function readReminderRegistry(storage: ReminderStorage): ReminderRegistry {
           notificationId: candidate.notificationId,
           signature: candidate.signature,
           ...(typeof candidate.todoId === "string" ? { todoId: candidate.todoId } : {}),
-          ...(typeof candidate.seriesId === "string" ? { seriesId: candidate.seriesId } : {})
+          ...(typeof candidate.seriesId === "string" ? { seriesId: candidate.seriesId } : {}),
+          ...(typeof candidate.recurrenceTodoId === "string"
+            ? { recurrenceTodoId: candidate.recurrenceTodoId }
+            : {})
         };
       }
     }

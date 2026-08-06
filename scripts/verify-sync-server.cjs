@@ -26,8 +26,14 @@ async function main() {
     assert(snapshot.lists.length === 1, "Expected one synthetic list after replay");
     assert(snapshot.lists[0].todos.length === 1, "Response-loss replay created a duplicate todo");
     assert(snapshot.ruleReviews.length === 1, "Response-loss replay duplicated the rule review");
-    assert(capabilities.protocolVersion === 7, "Expected sync protocol 7");
+    assert(capabilities.protocolVersion === 9, "Expected sync protocol 9");
     assert(capabilities.features.ruleBasedReviews === true, "Rule reviews were not advertised");
+    assert(capabilities.features.listRename === true, "List rename was not advertised");
+    assert(
+      capabilities.features.automaticRecurrenceDeadlines === true,
+      "Automatic recurrence deadlines were not advertised"
+    );
+    assert(snapshot.lists[0].name === "Renamed verification", "List rename was not persisted");
 
     const conflict = structuredClone(operations[1]);
     conflict.payload.text = "Conflicting payload";
@@ -69,6 +75,12 @@ function createOperations() {
         text: "Synthetic response-loss check",
         createdAt
       }
+    },
+    {
+      id: "verify-op-rename-list",
+      type: "renameList",
+      createdAt,
+      payload: { listId: "verify-list", name: "Renamed verification" }
     },
     {
       id: "verify-op-save-rule-review",

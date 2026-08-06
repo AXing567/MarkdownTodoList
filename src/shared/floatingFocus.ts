@@ -45,6 +45,7 @@ export type FloatingSubtodoProjection = {
   text: string;
   depth: number;
   dueDate?: string;
+  dueTime?: string;
   reminder?: TodoReminder;
 };
 
@@ -54,6 +55,7 @@ export type FloatingTodoProjection = {
   text: string;
   priority: Priority;
   dueDate?: string;
+  dueTime?: string;
   reminder?: TodoReminder;
   subtodos: FloatingSubtodoProjection[];
 };

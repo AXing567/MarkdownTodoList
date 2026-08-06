@@ -27,6 +27,7 @@ import {
   type ExportMarkdownResponse,
   type ImportMarkdownRequest,
   type MoveTodoRequest,
+  type RenameTodoListRequest,
   type ReorderTodoRequest,
   type RuleReviewRecord,
   type SaveRuleReviewRequest,
@@ -228,6 +229,18 @@ export class RemoteTodoApi implements TodoApi {
     return this.readTodoList(listId);
   }
 
+  async renameTodoList(request: RenameTodoListRequest): Promise<TodoListDocument> {
+    await this.ensureListRenameSupport();
+    const operation: SyncOperation = {
+      id: createClientId("op"),
+      type: "renameList",
+      createdAt: new Date().toISOString(),
+      payload: request
+    };
+    await this.applyOperation(operation);
+    return this.readTodoList(request.listId);
+  }
+
   async openTodoList(): Promise<TodoListDocument | null> {
     return null;
   }
@@ -254,6 +267,9 @@ export class RemoteTodoApi implements TodoApi {
     if (request.reminder) {
       await this.ensureDueDateReminderSupport();
     }
+    if (request.dueTime !== undefined || request.recurrence?.dayOfMonth !== undefined) {
+      await this.ensureAutomaticRecurrenceDeadlineSupport();
+    }
 
     const createdAt = new Date().toISOString();
     const payload: AddTodoOperation["payload"] = {
@@ -265,6 +281,9 @@ export class RemoteTodoApi implements TodoApi {
     };
     if (request.dueDate) {
       payload.dueDate = request.dueDate;
+    }
+    if (request.dueTime) {
+      payload.dueTime = request.dueTime;
     }
     if (request.parentId) {
       payload.parentId = request.parentId;
@@ -293,6 +312,7 @@ export class RemoteTodoApi implements TodoApi {
         request.recurrence ||
         request.recurrenceSeries ||
         request.recurrenceKey ||
+        request.dueTime ||
         request.reminder
     );
     await this.applyOperation(operation, requiresRemoteVerification);
@@ -316,6 +336,9 @@ export class RemoteTodoApi implements TodoApi {
     if (request.reminder && !hasMatchingReminder(createdTodo, request.reminder)) {
       throw createDueDateReminderCompatibilityError();
     }
+    if (request.dueTime && createdTodo?.dueTime !== request.dueTime) {
+      throw createAutomaticRecurrenceDeadlineCompatibilityError();
+    }
     return document;
   }
 
@@ -331,6 +354,9 @@ export class RemoteTodoApi implements TodoApi {
     );
     if (shouldCreateNextOccurrence) {
       await this.ensureRecurringTodoSupport();
+      if (sourceTodo?.dueTime || sourceTodo?.recurrence?.dayOfMonth !== undefined) {
+        await this.ensureAutomaticRecurrenceDeadlineSupport();
+      }
     }
     const createdAt = new Date().toISOString();
     const payload: ToggleTodoOperation["payload"] = {
@@ -368,6 +394,9 @@ export class RemoteTodoApi implements TodoApi {
     if (request.reminder !== undefined) {
       await this.ensureDueDateReminderSupport();
     }
+    if (request.dueTime !== undefined || request.recurrence?.dayOfMonth !== undefined) {
+      await this.ensureAutomaticRecurrenceDeadlineSupport();
+    }
     const operation: SyncOperation = {
       id: createClientId("op"),
       type: "updateTodo",
@@ -400,6 +429,14 @@ export class RemoteTodoApi implements TodoApi {
         : !hasMatchingReminder(updatedTodo, request.reminder))
     ) {
       throw createDueDateReminderCompatibilityError();
+    }
+    if (
+      request.dueTime !== undefined &&
+      (request.dueTime === null
+        ? updatedTodo?.dueTime !== undefined
+        : updatedTodo?.dueTime !== request.dueTime)
+    ) {
+      throw createAutomaticRecurrenceDeadlineCompatibilityError();
     }
     return document;
   }
@@ -1023,6 +1060,47 @@ export class RemoteTodoApi implements TodoApi {
     throw createRuleReviewCompatibilityError();
   }
 
+  private async ensureListRenameSupport(): Promise<void> {
+    if (this.state.capabilities && supportsListRename(this.state.capabilities)) return;
+    if (this.state.capabilities) throw createListRenameCompatibilityError();
+    try {
+      const capabilities = await this.refreshCapabilities();
+      if (supportsListRename(capabilities)) return;
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        error.status !== 404 &&
+        error.code !== "INVALID_REMOTE_RESPONSE"
+      ) {
+        throw error;
+      }
+    }
+    throw createListRenameCompatibilityError();
+  }
+
+  private async ensureAutomaticRecurrenceDeadlineSupport(): Promise<void> {
+    if (
+      this.state.capabilities &&
+      supportsAutomaticRecurrenceDeadlines(this.state.capabilities)
+    ) {
+      return;
+    }
+    if (this.state.capabilities) throw createAutomaticRecurrenceDeadlineCompatibilityError();
+    try {
+      const capabilities = await this.refreshCapabilities();
+      if (supportsAutomaticRecurrenceDeadlines(capabilities)) return;
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        error.status !== 404 &&
+        error.code !== "INVALID_REMOTE_RESPONSE"
+      ) {
+        throw error;
+      }
+    }
+    throw createAutomaticRecurrenceDeadlineCompatibilityError();
+  }
+
   private markSyncSuccess(): void {
     this.state.lastSyncedAt = new Date().toISOString();
     delete this.state.lastError;
@@ -1314,6 +1392,24 @@ function createRuleReviewCompatibilityError(): Error {
   );
 }
 
+function createListRenameCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧或暂时无法确认能力，不支持列表重命名，请联网升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
+function createAutomaticRecurrenceDeadlineCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧或暂时无法确认能力，不支持自动周期截止日期，请联网升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
 function todoFamilyHasPriority(
   document: TodoListDocument,
   todoId: string,
@@ -1345,6 +1441,7 @@ function hasMatchingRecurrence(
   return (
     todo?.recurrence?.unit === recurrence.unit &&
     todo.recurrence.interval === recurrence.interval &&
+    todo.recurrence.dayOfMonth === recurrence.dayOfMonth &&
     arraysEqual(todo.recurrence.weekdays, recurrence.weekdays) &&
     todo.recurrence.timeZone === recurrence.timeZone &&
     stringArraysEqual(todo.recurrence.skippedDates, recurrence.skippedDates)
@@ -1404,6 +1501,19 @@ function supportsCrossPriorityMoves(capabilities: SyncServerCapabilities): boole
 
 function supportsRuleBasedReviews(capabilities: SyncServerCapabilities): boolean {
   return capabilities.protocolVersion >= 7 && capabilities.features.ruleBasedReviews;
+}
+
+function supportsListRename(capabilities: SyncServerCapabilities): boolean {
+  return capabilities.protocolVersion >= 8 && capabilities.features.listRename;
+}
+
+function supportsAutomaticRecurrenceDeadlines(
+  capabilities: SyncServerCapabilities
+): boolean {
+  return (
+    capabilities.protocolVersion >= 9 &&
+    capabilities.features.automaticRecurrenceDeadlines
+  );
 }
 
 function normalizeBackupPolicy(value: unknown): SyncBackupPolicy | null {
@@ -1482,6 +1592,8 @@ function normalizeCapabilities(value: unknown): SyncServerCapabilities {
       dueDateReminders?: unknown;
       crossPriorityMoves?: unknown;
       ruleBasedReviews?: unknown;
+      listRename?: unknown;
+      automaticRecurrenceDeadlines?: unknown;
     };
   };
   return {
@@ -1496,7 +1608,10 @@ function normalizeCapabilities(value: unknown): SyncServerCapabilities {
       multiWeekdayRecurrence: candidate?.features?.multiWeekdayRecurrence === true,
       dueDateReminders: candidate?.features?.dueDateReminders === true,
       crossPriorityMoves: candidate?.features?.crossPriorityMoves === true,
-      ruleBasedReviews: candidate?.features?.ruleBasedReviews === true
+      ruleBasedReviews: candidate?.features?.ruleBasedReviews === true,
+      listRename: candidate?.features?.listRename === true,
+      automaticRecurrenceDeadlines:
+        candidate?.features?.automaticRecurrenceDeadlines === true
     }
   };
 }

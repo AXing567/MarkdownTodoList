@@ -126,6 +126,79 @@ describe("reminderScheduler", () => {
     expect(driver.scheduled[1]?.at.getDate()).toBe(20);
   });
 
+  it("uses one Android repeat for an unfinished daily todo", async () => {
+    const storage = createStorage();
+    const driver = createDriver();
+    const document = createDocument({ dueDate: "2026-07-15" });
+    document.todos[0]!.recurrence = { unit: "day", interval: 1 };
+    document.todos[0]!.reminder = { offsetDays: 0, time: "09:00" };
+    const now = new Date(2026, 6, 15, 8, 0);
+
+    await reconcileTodoListReminders(document, { driver, storage, now });
+    await reconcileTodoListReminders(document, { driver, storage, now });
+
+    expect(driver.scheduled).toHaveLength(1);
+    expect(driver.scheduled[0]?.repeat).toEqual({ hour: 9, minute: 0 });
+  });
+
+  it("uses a monthly repeat for stable days and rolling month-end dates", async () => {
+    const stableStorage = createStorage();
+    const stableDriver = createDriver();
+    const stable = createDocument({ dueDate: "2026-07-15" });
+    stable.todos[0]!.recurrence = { unit: "month", interval: 1, dayOfMonth: 15 };
+    stable.todos[0]!.reminder = { offsetDays: 0, time: "18:30" };
+
+    await reconcileTodoListReminders(stable, {
+      driver: stableDriver,
+      storage: stableStorage,
+      now: new Date(2026, 6, 1, 8, 0)
+    });
+    expect(stableDriver.scheduled[0]?.repeat).toEqual({ day: 15, hour: 18, minute: 30 });
+
+    const monthEndStorage = createStorage();
+    const monthEndDriver = createDriver();
+    const monthEnd = createDocument({ dueDate: "2026-02-28" });
+    monthEnd.todos[0]!.recurrence = { unit: "month", interval: 1, dayOfMonth: 31 };
+    monthEnd.todos[0]!.reminder = { offsetDays: 0, time: "09:00" };
+    const now = new Date(2026, 1, 1, 8, 0);
+
+    await reconcileTodoListReminders(monthEnd, {
+      driver: monthEndDriver,
+      storage: monthEndStorage,
+      now
+    });
+    await reconcileTodoListReminders(monthEnd, {
+      driver: monthEndDriver,
+      storage: monthEndStorage,
+      now
+    });
+
+    expect(monthEndDriver.scheduled).toHaveLength(18);
+    expect(monthEndDriver.scheduled.slice(0, 3).map((notification) => [
+      notification.at.getMonth() + 1,
+      notification.at.getDate()
+    ])).toEqual([[2, 28], [3, 31], [4, 30]]);
+    expect(monthEndDriver.scheduled.every((notification) => !notification.repeat)).toBe(true);
+  });
+
+  it("uses rolling monthly reminders for legacy advance offsets", async () => {
+    const storage = createStorage();
+    const driver = createDriver();
+    const document = createDocument({ dueDate: "2026-07-15" });
+    document.todos[0]!.recurrence = { unit: "month", interval: 1, dayOfMonth: 15 };
+    document.todos[0]!.reminder = { offsetDays: 1, time: "09:00" };
+
+    await reconcileTodoListReminders(document, {
+      driver,
+      storage,
+      now: new Date(2026, 6, 1, 8, 0)
+    });
+
+    expect(driver.scheduled).toHaveLength(18);
+    expect(driver.scheduled[0]?.at).toEqual(new Date(2026, 6, 14, 9, 0));
+    expect(driver.scheduled.every((notification) => !notification.repeat)).toBe(true);
+  });
+
   it("schedules independent weekly series reminders once", async () => {
     const storage = createStorage();
     const driver = createDriver();

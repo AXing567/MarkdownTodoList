@@ -60,6 +60,10 @@ Use this contract when changing the Windows app icon or portable build settings.
 * Keep `build.win.signAndEditExecutable` disabled. The Windows-only
   `scripts/after-pack.cjs` hook applies the icon to the unpacked app with the
   `rcedit.exe` already installed through Electron Builder's dependency tree.
+* A signed release uses `scripts/build-windows-signed.ps1` after Electron
+  Builder has produced the final portable executable. Do not sign before the
+  `afterPack` icon mutation and do not enable `signAndEditExecutable` for this
+  external signing workflow.
 * Keep locale trimming, normal compression, and `portable.useZip` unchanged so
   icon work does not regress the existing portable startup optimization.
 * Release artifacts stay under ignored `release/`; source PNG/ICO assets and
@@ -73,6 +77,7 @@ Use this contract when changing the Windows app icon or portable build settings.
 | Build `electron-builder --dir` | `afterPack` exits successfully without downloading `winCodeSign` |
 | Extract the unpacked EXE icon | The custom checklist mark is returned |
 | Build and inspect the portable EXE | The outer executable also exposes the custom mark |
+| Run `npm run dist:signed` | Final EXE is timestamped and Authenticode status is `Valid` for the trusted current user |
 | Launch with isolated user data | Window opens and warm startup remains near the prior baseline |
 
 ### Good / Bad Cases

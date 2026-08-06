@@ -1,5 +1,5 @@
 import type { TodoItem } from "../../shared/todoTypes";
-import { calculateTodoReminderAt } from "../../shared/reminder";
+import { calculateTodoDeadlineAt } from "../../shared/reminder";
 
 export type TodoDateFilter = "all" | "today" | "week" | "month" | "custom";
 export type TodoDateFilterField = "completedAt" | "createdAt";
@@ -69,7 +69,7 @@ export function getTodoDateKey(value?: string): string | null {
 }
 
 export function getTodoDueDatePresentation(
-  todo: Pick<TodoItem, "completed" | "dueDate" | "reminder">,
+  todo: Pick<TodoItem, "completed" | "dueDate" | "dueTime" | "reminder">,
   today = getTodayDateKey(),
   now = new Date()
 ): TodoDueDatePresentation {
@@ -92,14 +92,14 @@ export function getTodoDueDatePresentation(
     };
   }
   if (daysFromToday === 0) {
-    const deadlineReminder = todo.reminder?.offsetDays === 0 ? todo.reminder : null;
-    if (deadlineReminder) {
-      const deadlineAt = calculateTodoReminderAt(dueDate, deadlineReminder);
+    const dueTime = todo.dueTime ?? (todo.reminder?.offsetDays === 0 ? todo.reminder.time : null);
+    if (dueTime) {
+      const deadlineAt = calculateTodoDeadlineAt(dueDate, dueTime);
       if (deadlineAt) {
         const millisecondsRemaining = deadlineAt.getTime() - now.getTime();
         return {
           state: millisecondsRemaining < 0 ? "overdue" : "today",
-          label: `今天 ${deadlineReminder.time} 截止 · ${formatDeadlineDistance(millisecondsRemaining)}`,
+          label: `今天 ${dueTime} 截止 · ${formatDeadlineDistance(millisecondsRemaining)}`,
           daysFromToday
         };
       }

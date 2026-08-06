@@ -63,8 +63,8 @@ describe("RemoteTodoApi", () => {
       expect.objectContaining({
         connected: true,
         clientVersion: APP_VERSION,
-        serverVersion: "0.7.0",
-        protocolVersion: 7,
+        serverVersion: "0.8.6",
+        protocolVersion: 9,
         lastSyncedAt: expect.any(String)
       })
     );
@@ -581,6 +581,176 @@ describe("RemoteTodoApi", () => {
     expect(stored.pendingOperations?.[0]?.type).toBe("saveRuleReview");
   });
 
+  it("rejects list rename against a protocol 7 server before queueing", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["todo-1"], 1),
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse({
+        ...createCapabilities(),
+        protocolVersion: 7,
+        features: { ...createCapabilities().features, listRename: false }
+      })
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(api.renameTodoList({ listId: "list-1", name: "Renamed" })).rejects.toThrow(
+      "不支持列表重命名"
+    );
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("renames a list through a compatible server", async () => {
+    let serverSnapshot = createSnapshot(["todo-1"], 1);
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: serverSnapshot,
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/api/capabilities")) {
+        return createJsonResponse(createCapabilities());
+      }
+      const operations = readOperations({ init: init ?? {}, resolve: () => undefined });
+      serverSnapshot = applySyncOperations(serverSnapshot, operations);
+      return createJsonResponse({
+        acceptedOperationIds: operations.map((operation) => operation.id),
+        snapshot: serverSnapshot
+      });
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    const document = await api.renameTodoList({ listId: "list-1", name: "Renamed" });
+
+    expect(document).toEqual(
+      expect.objectContaining({
+        id: "list-1",
+        name: "Renamed",
+        filePath: "remote://list-1"
+      })
+    );
+    expect(document.todos).toHaveLength(1);
+    await settlePromises();
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+  });
+
+  it("queues list rename offline after protocol 8 support was cached", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot([], 1),
+        pendingOperations: [],
+        capabilities: createCapabilities()
+      })
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    const document = await api.renameTodoList({ listId: "list-1", name: "Offline name" });
+
+    expect(document.name).toBe("Offline name");
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+    const stored = JSON.parse(localStorage.getItem(storageKey) ?? "{}") as {
+      pendingOperations?: SyncOperation[];
+    };
+    expect(stored.pendingOperations?.[0]).toEqual(
+      expect.objectContaining({ type: "renameList", payload: { listId: "list-1", name: "Offline name" } })
+    );
+  });
+
+  it("rejects automatic recurring deadlines against a protocol 8 server", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["todo-1"], 1),
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse({
+        ...createCapabilities(),
+        protocolVersion: 8,
+        serverVersion: "0.8.5",
+        features: {
+          ...createCapabilities().features,
+          automaticRecurrenceDeadlines: false
+        }
+      })
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(
+      api.updateTodo({
+        listId: "list-1",
+        todoId: "todo-1",
+        text: "Month end",
+        dueDate: "2026-08-31",
+        dueTime: "18:30",
+        recurrence: { unit: "month", interval: 1, dayOfMonth: 31 }
+      })
+    ).rejects.toThrow("不支持自动周期截止日期");
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+  });
+
+  it("round-trips automatic recurring deadlines through protocol 9", async () => {
+    let serverSnapshot = createSnapshot(["todo-1"], 1);
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: serverSnapshot,
+        pendingOperations: [],
+        capabilities: createCapabilities()
+      })
+    });
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const operations = readOperations({ init: init ?? {}, resolve: () => undefined });
+      serverSnapshot = applySyncOperations(serverSnapshot, operations);
+      return createJsonResponse({
+        acceptedOperationIds: operations.map((operation) => operation.id),
+        snapshot: serverSnapshot
+      });
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    const document = await api.updateTodo({
+      listId: "list-1",
+      todoId: "todo-1",
+      text: "Month end",
+      dueDate: "2026-08-31",
+      dueTime: "18:30",
+      recurrence: { unit: "month", interval: 1, dayOfMonth: 31 }
+    });
+
+    expect(document.todos[0]).toEqual(
+      expect.objectContaining({
+        dueDate: "2026-08-31",
+        dueTime: "18:30",
+        recurrence: { unit: "month", interval: 1, dayOfMonth: 31 }
+      })
+    );
+  });
+
   it("rejects reminder edits before mutation when the server is incompatible", async () => {
     const localStorage = createLocalStorage({
       [storageKey]: JSON.stringify({
@@ -656,7 +826,13 @@ describe("RemoteTodoApi", () => {
 
   it("negotiates recurrence support before completing a recurring todo", async () => {
     const initialSnapshot = createSnapshot(["todo-1"], 1);
-    initialSnapshot.lists[0]!.todos[0]!.recurrence = { unit: "day", interval: 1 };
+    initialSnapshot.lists[0]!.todos[0]!.dueDate = "2026-07-31";
+    initialSnapshot.lists[0]!.todos[0]!.dueTime = "18:30";
+    initialSnapshot.lists[0]!.todos[0]!.recurrence = {
+      unit: "month",
+      interval: 1,
+      dayOfMonth: 31
+    };
     const localStorage = createLocalStorage({
       [storageKey]: JSON.stringify({
         config,
@@ -690,10 +866,61 @@ describe("RemoteTodoApi", () => {
     expect(document.todos[1]).toEqual(
       expect.objectContaining({
         completed: false,
+        dueDate: "2026-08-31",
+        dueTime: "18:30",
+        recurrence: { unit: "month", interval: 1, dayOfMonth: 31 },
         recurrenceKey: "todo-1:2026-07-14T08:00:00.000Z"
       })
     );
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects completing an automatic recurring deadline against protocol 8", async () => {
+    const initialSnapshot = createSnapshot(["todo-1"], 1);
+    initialSnapshot.lists[0]!.todos[0]!.dueDate = "2026-07-31";
+    initialSnapshot.lists[0]!.todos[0]!.dueTime = "18:30";
+    initialSnapshot.lists[0]!.todos[0]!.recurrence = {
+      unit: "month",
+      interval: 1,
+      dayOfMonth: 31
+    };
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: initialSnapshot,
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse({
+        ...createCapabilities(),
+        protocolVersion: 8,
+        serverVersion: "0.8.5",
+        features: {
+          ...createCapabilities().features,
+          automaticRecurrenceDeadlines: false
+        }
+      })
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(
+      api.toggleTodo({
+        listId: "list-1",
+        todoId: "todo-1",
+        completed: true,
+        completedAt: "2026-07-14T08:00:00.000Z"
+      })
+    ).rejects.toThrow("不支持自动周期截止日期");
+
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+    expect((await api.readTodoList("list-1")).todos).toEqual([
+      expect.objectContaining({ id: "todo-1", completed: false })
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("negotiates cross-priority moves and preserves the whole family", async () => {
@@ -1464,8 +1691,8 @@ function createSnapshot(todoIds: string[], version: number): SyncServerSnapshot 
 
 function createCapabilities() {
   return {
-    protocolVersion: 7,
-    serverVersion: "0.7.0",
+    protocolVersion: 9,
+    serverVersion: "0.8.6",
     features: {
       nestedTodos: true,
       backups: true,
@@ -1473,7 +1700,9 @@ function createCapabilities() {
       multiWeekdayRecurrence: true,
       dueDateReminders: true,
       crossPriorityMoves: true,
-      ruleBasedReviews: true
+      ruleBasedReviews: true,
+      listRename: true,
+      automaticRecurrenceDeadlines: true
     }
   };
 }

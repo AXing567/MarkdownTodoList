@@ -22,17 +22,17 @@ Markdown TodoList 既可以把本地 Markdown 文件作为数据源，也可以�
 
 前往 [GitHub Releases](https://github.com/AXing567/MarkdownTodoList/releases/latest) 下载最新版本。
 
-当前稳定版本：**v0.8.3**。
+当前稳定版本：**v0.8.6**。
 
 | 平台 | 文件 | 使用方式 |
 | --- | --- | --- |
 | Windows | `Markdown TodoList <version>.exe` | 免安装便携版，下载后直接运行；实际文件名以 Release 为准 |
-| Android | `MarkdownTodoList-android-debug-<version>.apk` | Android 7.0 及以上；安装时可能需要允许“未知来源应用” |
+| Android | `MarkdownTodoList-android-release-<version>.apk` | Android 7.0 及以上；安装时可能需要允许“未知来源应用” |
 | 私有同步服务 | `MarkdownTodoList-server-vps-<version>-<build>.tar.gz` | 可选，适合需要 Windows 与 Android 同步的用户 |
 
-> Windows 便携版目前没有代码签名，首次运行时可能触发 SmartScreen 提示。Android 当前提供 debug APK，适合个人设备安装，不是应用商店发行包。
+> `v0.8.3` 的 Windows 便携版仍未签名，Android 仍是 debug APK。从 `v0.8.4` 起项目支持免费的本地签名流程：Windows 使用当前用户信任的自签名证书，Android 使用永久 release keystore。Windows 自签名不会获得公共 SmartScreen 信誉，GitHub 侧载 APK 也仍可能要求允许“未知来源”。
 
-> **v0.8.3 更新：** 新增桌面悬浮专注队列、P0/P1/P2 独立滚动与子待办折叠；截止时间支持当天剩余/逾期倒计时，并同步显示在悬浮窗。桌面弹层和完整编辑表单的交互也得到修正。同步协议与 VPS 服务端保持不变，无需升级服务端。
+> **v0.8.6 更新：** 周期待办不再要求人工选择完整日期。按天会从当前时刻计算下一次截止，按周可选一个或多个星期，按月可设置每月第几号；月末 29/30/31 会自动取当月最后一天，并在后续月份恢复原日期。截止时间与系统提醒开关相互独立，未完成的周期待办会继续提醒但不会新增重复待办。该功能需要同步协议 9，使用私有同步服务时请同步升级服务端。
 
 ## 主要功能
 
@@ -44,6 +44,8 @@ Markdown TodoList 既可以把本地 Markdown 文件作为数据源，也可以�
 - 拖动排序、跨优先级移动、移动到当前分组顶端
 - 编辑、快速删除、撤销与 `Ctrl+F` 搜索
 - 创建日期、完成时间、截止日期与日期范围筛选
+- 按天、按星期或按月日期自动计算周期截止时间
+- 侧边栏列表支持右键重命名，列表 ID 与本地 Markdown 路径保持不变
 - Windows 支持可拖动、可调透明度的置顶悬浮专注队列
 - 桌面端 P0、P1、P2 列表独立滚动，编辑表单完整展开
 - 本地列表支持导入、导出和直接管理 Markdown 文件
@@ -146,16 +148,35 @@ npm run package
 # Windows 便携版，输出到 release/
 npm run dist
 
+# 一次性创建仓库外签名保险库
+npm run signing:setup
+
+# 一次性确认 Windows 当前用户信任
+npm run signing:trust-windows
+
+# 已签名 Windows 便携版
+npm run dist:signed
+
 # Android debug APK
 npm run build:pwa
 npm run android:sync
 npm run android:build
+
+# 已签名 Android release APK
+npm run android:dist:signed
+
+# 同时验证两个正式签名产物
+npm run signing:verify
 
 # PWA 静态文件和同步服务
 npm run build:pwa
 ```
 
 同步服务的编译入口是 `out/server/server/index.js`，前端静态文件输出到 `out/renderer/`。
+
+签名构建还需要 PowerShell 7（`pwsh.exe`）、Java/`keytool`，以及包含 `apksigner` 的 Android SDK Build Tools。
+
+签名保险库默认位于 `%USERPROFILE%\Documents\MarkdownTodoList-signing`，私钥和 DPAPI 密码文件不会进入 Git。Windows 根信任命令会显示一次系统证书警告，只应确认脚本打印的 SHA-256 指纹。首次从旧的 debug APK 切换到 release 签名时，需要先确认云端同步和本地镜像完整，再卸载旧版并安装一次；之后只要保留同一份 keystore 就能正常覆盖升级。恢复密码只应在私人终端运行 `npm run signing:show-recovery -- -AcknowledgeSecretOutput`，随后保存到密码管理器。
 
 ## 技术栈
 

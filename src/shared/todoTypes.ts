@@ -1,5 +1,5 @@
 export const PRIORITIES = ["P0", "P1", "P2"] as const;
-export const APP_VERSION = "0.8.3";
+export const APP_VERSION = "0.8.6";
 export const TODO_REMINDER_OFFSETS = [0, 1, 3] as const;
 export const TODO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 
@@ -12,6 +12,7 @@ export type TodoRecurrence = {
   unit: TodoRecurrenceUnit;
   interval: number;
   weekdays?: TodoWeekday[];
+  dayOfMonth?: number;
   timeZone?: string;
   skippedDates?: string[];
 };
@@ -33,6 +34,7 @@ export type TodoDateMetadata = {
   createdAt?: string;
   completedAt?: string;
   dueDate?: string;
+  dueTime?: string;
   recurrence?: TodoRecurrence;
   recurrenceSeries?: TodoRecurrenceSeries;
   recurrenceKey?: string;
@@ -103,6 +105,11 @@ export type CreateTodoListRequest = {
   mode: "managed" | "external";
 };
 
+export type RenameTodoListRequest = {
+  listId: string;
+  name: string;
+};
+
 export type AddTodoRequest = {
   listId: string;
   todoId?: string;
@@ -110,6 +117,7 @@ export type AddTodoRequest = {
   text: string;
   createdAt?: string;
   dueDate?: string;
+  dueTime?: string;
   parentId?: string;
   recurrence?: TodoRecurrence;
   recurrenceSeries?: TodoRecurrenceSeries;
@@ -129,6 +137,7 @@ export type UpdateTodoRequest = {
   todoId: string;
   text: string;
   dueDate?: string | null;
+  dueTime?: string | null;
   recurrence?: TodoRecurrence | null;
   recurrenceSeries?: TodoRecurrenceSeries | null;
   reminder?: TodoReminder | null;
@@ -259,6 +268,13 @@ export type RemoveListOperation = {
   };
 };
 
+export type RenameListOperation = {
+  id: string;
+  type: "renameList";
+  createdAt: string;
+  payload: RenameTodoListRequest;
+};
+
 export type AddTodoOperation = {
   id: string;
   type: "addTodo";
@@ -270,6 +286,7 @@ export type AddTodoOperation = {
     text: string;
     createdAt?: string;
     dueDate?: string;
+    dueTime?: string;
     parentId?: string;
     recurrence?: TodoRecurrence;
     recurrenceSeries?: TodoRecurrenceSeries;
@@ -299,6 +316,7 @@ export type UpdateTodoOperation = {
     todoId: string;
     text: string;
     dueDate?: string | null;
+    dueTime?: string | null;
     recurrence?: TodoRecurrence | null;
     recurrenceSeries?: TodoRecurrenceSeries | null;
     reminder?: TodoReminder | null;
@@ -368,6 +386,7 @@ export type SaveRuleReviewOperation = {
 export type SyncOperation =
   | CreateListOperation
   | RemoveListOperation
+  | RenameListOperation
   | AddTodoOperation
   | ToggleTodoOperation
   | UpdateTodoOperation
@@ -385,6 +404,7 @@ export type SyncOperationRequest = {
 export type TodoApi = {
   listTodoLists: () => Promise<TodoListSummary[]>;
   createTodoList: (request: CreateTodoListRequest) => Promise<TodoListDocument>;
+  renameTodoList: (request: RenameTodoListRequest) => Promise<TodoListDocument>;
   openTodoList: () => Promise<TodoListDocument | null>;
   readTodoList: (listId: string) => Promise<TodoListDocument>;
   addTodo: (request: AddTodoRequest) => Promise<TodoListDocument>;
@@ -436,6 +456,8 @@ export type SyncServerCapabilities = {
     dueDateReminders: boolean;
     crossPriorityMoves: boolean;
     ruleBasedReviews: boolean;
+    listRename: boolean;
+    automaticRecurrenceDeadlines: boolean;
   };
 };
 

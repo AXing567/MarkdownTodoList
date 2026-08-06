@@ -9,6 +9,51 @@ import {
 import type { SyncOperation, SyncServerSnapshot, TodoItem } from "./todoTypes";
 
 describe("syncModel", () => {
+  it("renames a list while preserving its identity, path, and todos", () => {
+    const created = applySyncOperation(createEmptySnapshot(), {
+      id: "create-list-to-rename",
+      type: "createList",
+      createdAt: "2026-08-05T08:00:00.000Z",
+      payload: { listId: "stable-list-id", name: "Original" }
+    });
+    const withTodo = applySyncOperation(created, {
+      id: "add-before-rename",
+      type: "addTodo",
+      createdAt: "2026-08-05T08:01:00.000Z",
+      payload: {
+        listId: "stable-list-id",
+        todoId: "stable-todo-id",
+        priority: "P1",
+        text: "Keep me"
+      }
+    });
+    const renamed = applySyncOperation(withTodo, {
+      id: "rename-list",
+      type: "renameList",
+      createdAt: "2026-08-05T08:02:00.000Z",
+      payload: { listId: "stable-list-id", name: "  Renamed   list  " }
+    });
+
+    expect(renamed.lists[0]).toEqual(
+      expect.objectContaining({
+        id: "stable-list-id",
+        name: "Renamed list",
+        filePath: "remote://stable-list-id",
+        updatedAt: "2026-08-05T08:02:00.000Z",
+        version: renamed.version
+      })
+    );
+    expect(renamed.lists[0]?.todos).toEqual(withTodo.lists[0]?.todos);
+    expect(() =>
+      applySyncOperation(renamed, {
+        id: "rename-list-empty",
+        type: "renameList",
+        createdAt: "2026-08-05T08:03:00.000Z",
+        payload: { listId: "stable-list-id", name: "   " }
+      })
+    ).toThrowError(expect.objectContaining({ code: "EMPTY_LIST_NAME" }));
+  });
+
   it("treats a replayed add operation as idempotent", () => {
     const created = applySyncOperation(createEmptySnapshot(), {
       id: "create-idempotent-list",
@@ -400,6 +445,65 @@ describe("syncModel", () => {
       }
     });
     expect(snapshot.lists[0]?.todos[0]).not.toHaveProperty("reminder");
+  });
+
+  it("preserves monthly deadline time and restores the requested month-end day", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "create-monthly-list",
+      type: "createList",
+      createdAt: "2026-01-01T08:00:00.000Z",
+      payload: { listId: "list", name: "Monthly" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "add-monthly-todo",
+      type: "addTodo",
+      createdAt: "2026-01-01T08:01:00.000Z",
+      payload: {
+        listId: "list",
+        todoId: "month-end",
+        priority: "P0",
+        text: "Close books",
+        dueDate: "2026-01-31",
+        dueTime: "18:30",
+        recurrence: { unit: "month", interval: 1, dayOfMonth: 31 }
+      }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "complete-january",
+      type: "toggleTodo",
+      createdAt: "2026-01-31T18:30:00+08:00",
+      payload: {
+        listId: "list",
+        todoId: "month-end",
+        completed: true,
+        completedAt: "2026-01-31T18:30:00+08:00"
+      }
+    });
+    const february = snapshot.lists[0]?.todos.find((todo) => todo.dueDate === "2026-02-28");
+    expect(february).toEqual(
+      expect.objectContaining({
+        completed: false,
+        dueTime: "18:30",
+        recurrence: { unit: "month", interval: 1, dayOfMonth: 31 }
+      })
+    );
+    if (!february) throw new Error("Expected February occurrence");
+
+    snapshot = applySyncOperation(snapshot, {
+      id: "complete-february",
+      type: "toggleTodo",
+      createdAt: "2026-02-28T18:30:00+08:00",
+      payload: {
+        listId: "list",
+        todoId: february.id,
+        completed: true,
+        completedAt: "2026-02-28T18:30:00+08:00"
+      }
+    });
+
+    expect(snapshot.lists[0]?.todos.filter((todo) => !todo.completed)).toEqual([
+      expect.objectContaining({ dueDate: "2026-03-31", dueTime: "18:30" })
+    ]);
   });
 
   it("persists review records through sync and markdown export", () => {

@@ -3,7 +3,7 @@ import {
   type FloatingSubtodoProjection,
   type FloatingTodoProjection
 } from "../shared/floatingFocus";
-import { normalizeTodoReminder } from "../shared/reminder";
+import { normalizeTodoReminder, normalizeTodoTime } from "../shared/reminder";
 import { PRIORITIES, type TodoReminder } from "../shared/todoTypes";
 import { normalizeFloatingTodoReference } from "./floatingFocusStore";
 
@@ -41,6 +41,7 @@ function requireFloatingTodoProjection(value: unknown): FloatingTodoProjection {
   const ref = normalizeFloatingTodoReference(value.ref);
   if (!ref) throw new Error("INVALID_FLOATING_TODO_REFERENCE");
   const reminder = requireOptionalReminder(value.reminder, "INVALID_FLOATING_FOCUS_PROJECTION");
+  const dueTime = requireOptionalDueTime(value.dueTime, "INVALID_FLOATING_FOCUS_PROJECTION");
   return {
     ref,
     listName: value.listName,
@@ -48,6 +49,7 @@ function requireFloatingTodoProjection(value: unknown): FloatingTodoProjection {
     priority: value.priority as (typeof PRIORITIES)[number],
     subtodos: value.subtodos.map(requireFloatingSubtodoProjection),
     ...(typeof value.dueDate === "string" ? { dueDate: value.dueDate } : {}),
+    ...(dueTime ? { dueTime } : {}),
     ...(reminder ? { reminder } : {})
   };
 }
@@ -70,11 +72,16 @@ function requireFloatingSubtodoProjection(value: unknown): FloatingSubtodoProjec
     value.reminder,
     "INVALID_FLOATING_SUBTODO_PROJECTION"
   );
+  const dueTime = requireOptionalDueTime(
+    value.dueTime,
+    "INVALID_FLOATING_SUBTODO_PROJECTION"
+  );
   return {
     id: value.id,
     text: value.text,
     depth: value.depth as number,
     ...(typeof value.dueDate === "string" ? { dueDate: value.dueDate } : {}),
+    ...(dueTime ? { dueTime } : {}),
     ...(reminder ? { reminder } : {})
   };
 }
@@ -84,6 +91,13 @@ function requireOptionalReminder(value: unknown, errorCode: string): TodoReminde
   const reminder = normalizeTodoReminder(value);
   if (!reminder) throw new Error(errorCode);
   return reminder;
+}
+
+function requireOptionalDueTime(value: unknown, errorCode: string): string | undefined {
+  if (value === undefined) return undefined;
+  const dueTime = normalizeTodoTime(value);
+  if (!dueTime) throw new Error(errorCode);
+  return dueTime;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

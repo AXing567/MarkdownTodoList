@@ -116,12 +116,17 @@ responsive breakpoint.
 * Each `.todo-list` is an independent vertical scroll owner. Scrolling one list
   must not change sibling list positions or the workspace position.
 * When a desktop list contains `.todo.editing`, switch that list from grid to a
-  column flex layout. Keep ordinary rows at the established 70px compact height,
-  make the editing row non-shrinking and max-content sized, and scroll it to the
-  top of its list when editing opens. The containing `.todo-list` remains the
-  scroll owner when the form is taller than the available column space.
+  column flex layout. Keep ordinary rows at the established 70px compact minimum
+  while allowing wrapped titles, metadata, and subtask forms to use intrinsic
+  height. Make the editing row non-shrinking and max-content sized, and scroll it
+  to the top of its list when editing opens. The containing `.todo-list` remains
+  the scroll owner when the form is taller than the available column space.
 * `.priority-controls` remains a non-scrolling flex sibling above `.todo-list`,
   keeping the heading and quick-add form visible without sticky positioning.
+* Every `.todo` uses `height: max-content`. `overflow: hidden` otherwise lets a
+  CSS Grid auto track collapse a multiline row to its 70px minimum while the
+  descendants keep their larger scroll height, silently clipping titles and
+  actions.
 * Desktop list scrollbars use a thin neutral thumb, transparent track, and no
   arrow buttons. Hover and keyboard focus increase thumb contrast without
   changing the list width or hiding the scroll affordance completely.
@@ -136,7 +141,7 @@ responsive breakpoint.
 | Desktop with many todos | Only the targeted `.todo-list.scrollTop` changes |
 | Desktop at list bottom | Last todos are visible and controls remain fixed |
 | Empty or no-match search | Columns fill the remaining workspace without a scrollbar |
-| Expanded edit or subtasks | Content expands inside that priority's scroll area |
+| Expanded edit, wrapped row, or subtask form | Content expands inside that priority's scroll area without clipping siblings |
 | Open a todo editor below the fold | Move the complete editor to the list top without overlapping the next row |
 | Cross-priority drag | Source and destination lists remain usable scroll targets |
 | Hover or keyboard focus | The scrollbar thumb becomes clearer without layout shift |
@@ -180,9 +185,12 @@ responsive breakpoint.
 * Keep undo visible as an icon command and move export, upload, local sync, and
   file-location actions into the desktop more menu. The same commands remain
   inline on narrow layouts.
-* Secondary todo metadata and copy/subtask actions may be visually disclosed on
-  `.todo:hover` and `.todo:focus-within`, but must remain keyboard reachable.
-  Due text and imminent/today/overdue markers stay visible without hover.
+* Secondary todo metadata and copy/subtask actions are hidden at rest and reveal
+  on `.todo:hover` and `.todo:focus-within`. A partially visible long row keeps
+  its revealed metadata inside the priority-list scrollport without changing
+  `scrollTop`. Due text and imminent/today/overdue markers stay fully visible
+  without hover. Mobile keeps metadata visible because it has no persistent
+  hover state.
 * Preserve `.dragging`, `.dragging-family-member`, `.drag-target`,
   `.drag-available`, `.drag-hover`, `.search-current`, `.reminder-target`, and
   due-state overrides above ordinary row hover styling.
@@ -197,7 +205,7 @@ responsive breakpoint.
 | Width 981px | Desktop disclosure, independent column scrolling, and three-column layout remain intact |
 | Width 980px or 390px | Original expanded filters and natural mobile flow remain visible |
 | Date disclosure opened | Date field, range, custom dates, and completed toggle are all reachable |
-| Todo hover or keyboard focus | Metadata and secondary actions appear without moving the row |
+| Todo at rest, hover, or keyboard focus | Secondary metadata is hidden at rest and fully visible on hover/focus without moving the row |
 | Active drag/search/reminder/due state | State cue remains stronger than ordinary hover styling |
 | Reduced motion | Popovers, arrows, list entry, and row transforms do not animate |
 
@@ -650,7 +658,7 @@ type TodoDueDateState =
   | "completed";
 
 getTodoDueDatePresentation(
-  todo: Pick<TodoItem, "completed" | "dueDate" | "reminder">,
+  todo: Pick<TodoItem, "completed" | "dueDate" | "dueTime" | "reminder">,
   today?: string,
   now?: Date
 ): TodoDueDatePresentation
@@ -673,12 +681,17 @@ The imminent threshold is `TODO_DUE_IMMINENT_DAYS = 3` calendar days.
 * More than three days away uses `截止 M月D日`. Three or two days away uses
   `剩 N 天 · M月D日`; tomorrow uses `明天截止 · M月D日`; today uses
   `今天截止 · M月D日`; overdue uses `已逾期 N 天 · M月D日`.
-* An incomplete todo due today with a same-day reminder uses that `HH:mm` as its
+* An incomplete todo due today with `dueTime` uses that `HH:mm` as its
   precise deadline. Show `今天 HH:mm 截止` plus remaining hours/minutes before it,
-  and overdue hours/minutes after it. A date-only todo keeps `今天截止` wording.
-* The edit form labels this opt-in control `截止时间`, shows only one time input,
-  defaults to `09:00`, and always writes `offsetDays: 0`. The existing reminder
-  delivery side effect remains attached to the saved deadline.
+  and overdue hours/minutes after it. A legacy same-day reminder is the fallback;
+  a date-only todo keeps `今天截止` wording.
+* The edit form shows one `截止` time input and one independent `到期提醒`
+  checkbox. The time defaults to `09:00` and persists even when the checkbox is
+  off. Enabling delivery writes `offsetDays: 0`; disabling it clears only the
+  reminder side effect.
+* Non-recurring todos retain the manual date input. Recurring todos hide it and
+  show a read-only `下次截止` preview. Daily rules need no extra date control;
+  weekly rules show the weekday selector; monthly rules show a 1..31 day input.
 * Include the year in the date label when the due year differs from the current
   year.
 * Only incomplete imminent, today, and overdue rows receive a three-pixel right
@@ -702,6 +715,10 @@ The imminent threshold is `TODO_DUE_IMMINENT_DAYS = 3` calendar days.
 | Due today | `今天截止` wording and orange marker |
 | Due today before a precise deadline | Remaining hours/minutes and orange marker |
 | Due today after a precise deadline | Overdue hours/minutes and red marker |
+| Precise deadline with reminder disabled | Keep the same countdown and hide platform delivery |
+| Daily recurrence selected | Hide the date picker and preview the derived date/time |
+| Weekly recurrence selected | Require at least one weekday and preview the nearest match |
+| Monthly day 31 selected | Preview the current month's final day when necessary |
 | Incomplete and past due | `已逾期 N 天` wording and red marker |
 | Completed with any due date | Muted absolute date and no marker |
 | Child todo is urgent | Keep the left hierarchy border; urgency stays on the right |
@@ -722,8 +739,152 @@ search, reminder, hierarchy, and drag states.
 
 * `dateReview.test.ts` covers every state, the three-day boundary, tomorrow,
   overdue days, same-day remaining/overdue time, completed precedence, invalid
-  dates, year crossing, and next-local-midnight/minute delays.
+  dates, reminder-independent `dueTime`, year crossing, and next-local-midnight/minute delays.
 * `todoEdit.test.ts` asserts that enabled deadline times always create
   `offsetDays: 0` and invalid or disabled values create no reminder.
-* Isolated UI verification covers desktop and 390px layouts plus coexistence
-  with completed, child, search, reminder-target, and drag states.
+* Isolated UI verification covers daily/weekly/monthly editors, readable next
+  deadline previews, desktop and 390px layouts, plus coexistence with completed,
+  child, search, reminder-target, and drag states.
+
+## Scenario: Bottom-Edge Progressive Todo Metadata
+
+### Scope / Trigger
+
+Use this behavior for desktop todo metadata and secondary actions inside an
+independently scrolling `.todo-list`.
+
+### Signatures
+
+```ts
+type RevealedTodoMetaState = {
+  todoId: string;
+  offsetY: number;
+};
+
+calculateTodoMetaOffset({
+  naturalTop,
+  naturalBottom,
+  visibleTop,
+  visibleBottom
+}: TodoMetaVisibilityBounds): number;
+```
+
+### Contracts
+
+* Above 980px, copy, created/completed dates, recurrence, reminder, subtask, and
+  floating-focus actions have effective opacity zero and no pointer interaction
+  at rest. Reveal them for row hover, focus-within, or the matching explicit
+  reveal state. Due-date urgency remains visible at rest.
+* At 980px and below, keep metadata visible because touch has no persistent
+  hover state.
+* When a partially visible row crosses the list bottom, measure the row, list,
+  and metadata rectangles. Translate metadata upward so its bottom is inside
+  the visible list and its top remains inside the visible part of its row when
+  both constraints can fit. If the visible slice is shorter than the metadata,
+  preserve the bottom edge because it contains the date and row actions.
+* Align the title copy icon to the first text line. Centering it against an
+  entire multiline title can put the icon below the scrollport even when the
+  title's first lines are visible.
+* Derive the natural metadata rectangle by subtracting the currently applied
+  `translateY` from `getBoundingClientRect()`. Measuring the transformed rect as
+  though it were natural creates an offset-zero feedback loop.
+* Recalculate on the active row's pointer/focus reveal, ancestor scroll, window
+  resize, and observed row/list/meta resize. Never write `scrollTop` and never
+  change row height to reveal metadata.
+
+### Validation Matrix
+
+| State | Expected behavior |
+|-------|-------------------|
+| Desktop row at rest | Secondary icons and metadata are hidden and inert |
+| Desktop hover or keyboard focus | All rendered secondary controls are visible and interactive |
+| Long row partly below list bottom | Metadata is clamped above the bottom without a scroll jump |
+| Pointer leaves while a child control remains focused | Metadata stays revealed |
+| Mobile width | Metadata remains visible and no horizontal overflow appears |
+
+### Good / Base / Bad Cases
+
+* Good: keep layout space stable and apply one measured visual transform only
+  while the row is revealed.
+* Base: a fully visible row uses offset zero.
+* Bad: use `position: sticky` inside the clipped row, call `scrollIntoView` on
+  hover, or remeasure a transformed rect without removing its current offset.
+
+### Tests Required
+
+* Isolated Electron QA checks effective icon opacity at rest and after reveal,
+  mobile visibility, metadata bounds, action hit targets, and unchanged
+  `.todo-list.scrollTop` at 1180px and 1440px.
+* Lint, typecheck, the complete Vitest suite, and the production build remain
+  required after changes to the row or list layout.
+
+### Wrong vs Correct
+
+Wrong: let the metadata keep its natural off-screen position or scroll the list
+when the pointer reaches a partially visible row.
+
+Correct: calculate a bounded negative translation from natural geometry and
+leave the scroll owner untouched.
+
+## Scenario: Device-Local Desktop Sidebar Collapse
+
+### Scope / Trigger
+
+Use this behavior for the main app sidebar above the existing 980px responsive
+breakpoint.
+
+### Signatures
+
+```ts
+type SidebarPreferences = { version: 1; collapsed: boolean };
+readSidebarPreferences(storageOrFactory): SidebarPreferences
+writeSidebarPreferences(storageOrFactory, preferences): boolean
+```
+
+Storage key: `markdown-todolist.sidebar-preferences.v1`.
+
+### Contracts
+
+* Keep one icon-only sidebar toggle inside `.workspace-header`, before the list
+  title. It uses `PanelLeftClose` while expanded and `PanelLeftOpen` while
+  collapsed, with matching title, `aria-label`, `aria-controls`, and
+  `aria-expanded` values.
+* At 981px and above, `.app-shell.sidebar-collapsed` transitions the sidebar
+  grid track from 252px to zero and expands `.workspace` to the complete width.
+  The toggle stays visible at the workspace's left edge.
+* Collapse through CSS visibility rather than conditionally unmounting the
+  sidebar. Active list, editor drafts, filters, search, and priority-list scroll
+  positions must survive both directions.
+* Store the preference locally only after a successful storage write. Missing,
+  malformed, or inaccessible storage defaults to expanded.
+* At 980px and below, hide the desktop toggle and ignore the collapsed class.
+  Keep the existing mobile top bar and horizontal list navigation unchanged.
+* Use a 120-220ms neutral layout/fade transition. Disable it under
+  `prefers-reduced-motion: reduce` without changing the final state.
+
+### Validation Matrix
+
+| State | Expected behavior |
+|-------|-------------------|
+| Desktop expanded | Sidebar is 252px and toggle says `收起侧边栏` |
+| Desktop collapsed | Sidebar occupies zero width; workspace fills the viewport |
+| Reload after collapse | Restore the collapsed state from local storage |
+| Storage write fails | Keep the prior UI state and surface an error |
+| Width 980px or 390px with stored collapse | Mobile navigation remains visible and the desktop toggle is hidden |
+| Reduced motion | State changes immediately without layout or fade animation |
+
+### Tests Required
+
+* `sidebarPreferences.test.ts` covers defaults, valid round trips, malformed
+  storage, read failures, and write failures.
+* Isolated Electron QA covers desktop expand/collapse/reload, zero horizontal
+  overflow, preserved edit state, and unchanged 980px/390px navigation.
+* Run lint, typecheck, the complete Vitest suite, and the production build.
+
+### Wrong vs Correct
+
+Wrong: unmount the sidebar, put the only reopen control inside it, or apply the
+stored desktop preference to mobile navigation.
+
+Correct: keep one persistent workspace toggle, collapse only the desktop grid
+track, and treat the preference as validated device-local presentation state.

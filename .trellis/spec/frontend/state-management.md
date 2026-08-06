@@ -46,6 +46,11 @@ Use this spec for renderer state decisions.
   object before replacing React state; malformed v2 storage may migrate a valid
   `markdown-todolist.shortcuts.v1` value, otherwise it falls back to defaults.
   Shortcut state never affects TodoList persistence or remote sync.
+* Desktop sidebar visibility is durable device-local UI state under
+  `markdown-todolist.sidebar-preferences.v1`. Validate the versioned object and
+  write it successfully before replacing React state. The preference applies
+  only above 980px and never enters Markdown, synchronization, backups, or VPS
+  state; mobile navigation remains visible regardless of the stored value.
 * Remote state is also mirrored to a credential-free device-local two-slot file.
   Persist browser storage synchronously, then schedule mirror I/O without
   blocking sync. Mirror initialization and recovery must finish before the first
@@ -67,6 +72,8 @@ Use this spec for renderer state decisions.
 | Completion-date mode while completed items are hidden | Hide completed matches except during the bounded completion animation or as ancestor context |
 | Search has no matches | Show a per-priority no-match empty state and `0` results |
 | No visible todos | Show `暂无待办` in the priority column |
+| Sidebar preference is missing or malformed | Keep the desktop sidebar expanded |
+| Stored sidebar preference is collapsed at mobile width | Preserve the mobile top bar and list navigation |
 
 ## Wrong vs Correct
 

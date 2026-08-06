@@ -22,6 +22,7 @@ import {
   normalizeTodoRecurrenceSeries,
   reconcileScheduledRecurringTodos
 } from "../shared/recurrence";
+import { normalizeTodoTime } from "../shared/reminder";
 import {
   PRIORITIES,
   type Priority,
@@ -95,6 +96,9 @@ export async function addTodoToFile(
   if (metadata.reminder && !normalizedMetadata.reminder) {
     throw new AppError("INVALID_REMINDER", "提醒规则无效。");
   }
+  if (metadata.dueTime && !normalizedMetadata.dueTime) {
+    throw new AppError("INVALID_REMINDER", "截止时间无效。");
+  }
   const content = await readFile(filePath, "utf8").catch(() => createEmptyMarkdown());
   const nextContent = reconcileScheduledContent(
     insertTodo(content, priority, normalizedText, normalizedMetadata, parentId)
@@ -149,7 +153,8 @@ export async function updateTodoTextInFile(
   dueDate?: string | null,
   recurrence?: TodoRecurrence | null,
   reminder?: TodoReminder | null,
-  recurrenceSeries?: TodoRecurrenceSeries | null
+  recurrenceSeries?: TodoRecurrenceSeries | null,
+  dueTime?: string | null
 ): Promise<TodoItem[]> {
   const normalizedText = normalizeText(text);
   const originalContent = await readFile(filePath, "utf8");
@@ -169,7 +174,19 @@ export async function updateTodoTextInFile(
     if (dueDate) metadata.dueDate = dueDate;
     else {
       delete metadata.dueDate;
+      delete metadata.dueTime;
       delete metadata.reminder;
+    }
+  }
+  if (dueTime !== undefined) {
+    if (dueTime === null) {
+      delete metadata.dueTime;
+    } else {
+      const normalizedDueTime = normalizeTodoTime(dueTime);
+      if (!metadata.dueDate || !normalizedDueTime) {
+        throw new AppError("INVALID_REMINDER", "截止时间无效。");
+      }
+      metadata.dueTime = normalizedDueTime;
     }
   }
   if (recurrence !== undefined) {

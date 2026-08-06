@@ -1,0 +1,4 @@
+{"file":"src/shared/syncModel.test.ts","reason":"rename normalization and stable-id regression"}
+{"file":"src/renderer/src/remoteTodoApi.test.ts","reason":"queue, compatibility, and server round-trip"}
+{"file":"src/server/store.test.ts","reason":"durable rename and replay"}
+{"file":".trellis/tasks/08-04-todo-row-layout-resilience/qa/run-layout-qa.mjs","reason":"bottom-edge hover and icon visibility"}

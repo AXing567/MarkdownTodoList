@@ -41,6 +41,29 @@ describe("markdownFormat metadata", () => {
     );
   });
 
+  it("round-trips automatic monthly deadlines independently of reminders", () => {
+    const markdown = renderMarkdown([
+      {
+        id: "monthly",
+        priority: "P1",
+        text: "Close the books",
+        completed: false,
+        dueDate: "2026-02-28",
+        dueTime: "18:30",
+        recurrence: { unit: "month", interval: 1, dayOfMonth: 31 }
+      }
+    ]);
+
+    expect(parseMarkdown(markdown)[0]).toEqual(
+      expect.objectContaining({
+        dueDate: "2026-02-28",
+        dueTime: "18:30",
+        recurrence: { unit: "month", interval: 1, dayOfMonth: 31 }
+      })
+    );
+    expect(parseMarkdown(markdown)[0]).not.toHaveProperty("reminder");
+  });
+
   it("round-trips multi-weekday series metadata", () => {
     const markdown = renderMarkdown([
       {

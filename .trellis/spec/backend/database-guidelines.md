@@ -15,9 +15,9 @@ persistence layer.
   missing todo as idempotent retries. The server accepts the operation so a
   client pending queue cannot get stuck after a lost response or rapid delete.
 * Todo date metadata is stored as a hidden Markdown comment immediately after
-  the todo block. Only business date fields are serialized: `createdAt`,
-  `dueDate`, and `completedAt`. Sync fields such as `updatedAt` and `version`
-  must not be written to Markdown.
+  the todo block. Business fields such as `createdAt`, `dueDate`, `dueTime`,
+  `completedAt`, recurrence, and reminders are serialized. Sync fields such as
+  `updatedAt` and `version` must not be written to Markdown.
 * Multiline todo text is stored as a Markdown task line followed by indented
   continuation lines:
 
@@ -333,6 +333,7 @@ type TodoRecurrence = {
   unit: "day" | "week" | "month";
   interval: number;
   weekdays?: Array<1 | 2 | 3 | 4 | 5 | 6 | 7>;
+  dayOfMonth?: number;
   timeZone?: string;
   skippedDates?: string[];
 };
@@ -346,18 +347,34 @@ type TodoRecurrenceSeries = {
 createNextRecurringMetadata(todo, completedAt): TodoDateMetadata | null
 createNextScheduledTodoAfterSkip(todo, now?, version?): TodoItem | null
 calculateNextRecurrenceDate(dueDate, completedAt, recurrence): string
+calculateFirstRecurrenceDate(now, recurrence, dueTime): string
 createLocalCompletionTimestamp(date?): string
-TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocument>
+TodoApi.updateTodo({ listId, todoId, text, dueDate, dueTime, recurrence }): Promise<TodoListDocument>
 ```
+
+Protocol: 9. Required capability for `dayOfMonth` or `dueTime`:
+`features.automaticRecurrenceDeadlines`.
 
 ### 3. Contracts
 
 * `interval` is an integer from 1 through 365.
 * `weekdays` is valid only for weekly rules. Values are unique ISO weekdays
   from 1 through 7. `skippedDates` contains unique valid `YYYY-MM-DD` dates.
-* Markdown stores `recurrence`, `recurrenceSeries`, and `recurrenceKey` in the
+  `dayOfMonth` is valid only for monthly rules and is an integer from 1 through 31.
+* `calculateFirstRecurrenceDate` uses today only when today matches the rule and
+  `dueTime` is still in the future. Daily rules otherwise advance by `interval`,
+  weekly rules select the nearest configured weekday, and monthly rules select
+  the configured day in the next active month.
+* A monthly day that does not exist clamps to that month's last day without
+  mutating `dayOfMonth`. January 31 therefore advances through February 28/29
+  and then returns to March 31 instead of drifting to March 28/29.
+* Markdown stores `dueTime`, `recurrence`, `recurrenceSeries`, and `recurrenceKey` in the
   owning todo metadata comment. Remote snapshots and backups store the same
   fields on `TodoItem` without a migration.
+* `dueTime` is an independent `HH:mm` deadline. `reminder` controls platform
+  notification delivery only; clearing it must not clear `dueDate` or `dueTime`.
+  Legacy records without `dueTime` may use a same-day reminder time as a display
+  fallback until the todo is next edited.
 * A scheduled series keeps one active unfinished occurrence across all selected
   weekdays. Its deterministic key remains `${seriesId}:${occurrenceDate}`. An
   unfinished overdue occurrence is still active and blocks later materialization.
@@ -390,8 +407,12 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 * `recurrenceKey` is `${sourceTodoId}:${completedAt}`. Local and remote writers
   use that form for legacy completion successors and the series/date form for
   scheduled occurrences. Writers must check it before inserting.
-* A successor keeps the source text, priority, recurrence, and `parentId`.
+* A successor keeps the source text, priority, recurrence, `dueTime`, and `parentId`.
   Clearing recurrence through an update sends `null` and removes the metadata.
+* A remote client must negotiate protocol 9 before adding or updating
+  `dayOfMonth`/`dueTime`, and before completing a recurring todo whose successor
+  will retain either field. An incompatible completion is rejected before the
+  operation enters the durable pending queue.
 * Todo editing omits the `recurrence` update field when the rule did not change.
   This keeps ordinary text and due-date edits independent from recurring-todo
   capability negotiation on older servers.
@@ -403,7 +424,13 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 | Unit is not day/week/month | Reject with `INVALID_RECURRENCE` |
 | Interval is outside 1..365 or not an integer | Reject with `INVALID_RECURRENCE` |
 | Weekday is outside 1..7, duplicated, or used by a non-weekly rule | Reject with `INVALID_RECURRENCE` |
+| Monthly day is outside 1..31 or used by another unit | Reject with `INVALID_RECURRENCE` |
+| `dueTime` is invalid or has no `dueDate` | Reject before persistence |
 | `skippedDates` contains an invalid calendar date | Reject with `INVALID_RECURRENCE` |
+| Today matches and its deadline time is still future | Derive today as the first `dueDate` |
+| Today matches but its deadline time has passed | Derive the next valid occurrence |
+| February follows a January-31 occurrence | Use February's final day, then restore March 31 |
+| Reminder is disabled | Preserve `dueDate` and `dueTime`; schedule no platform notification |
 | Wednesday is incomplete when Friday arrives | Keep Wednesday as the only active todo; do not materialize Friday |
 | Scheduled reconciliation is retried | Keep at most one removable unfinished occurrence for the series |
 | Old series contains several overdue and future derived occurrences | Keep the earliest unfinished occurrence and remove safe surplus items without adding skipped dates |
@@ -415,6 +442,7 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 | Source due date is missing or stale | Advance from completion date to a future date |
 | Completion happens near local midnight | Use the offset-bearing local date, not the timestamp's UTC date |
 | Completion operation is retried | Find the same `recurrenceKey`; do not insert again |
+| Protocol 8 client completes a todo with `dayOfMonth` or `dueTime` | Reject before completion or queue mutation |
 | Recurring child completes | Successor keeps the same `parentId` and priority |
 | Text changes but recurrence does not | Omit `recurrence`; do not require recurring capability |
 
@@ -430,14 +458,20 @@ TodoApi.updateTodo({ listId, todoId, text, recurrence }): Promise<TodoListDocume
 
 * `src/shared/recurrence.test.ts`: legacy date advancement, single-active-series
   convergence, one-year dormancy, completed history, every-N-weeks behavior,
-  skipped dates, and invalid rules.
+  skipped dates, first-deadline time boundaries, month-end restoration, and invalid rules.
 * `src/main/markdownTodo.test.ts`: idempotent materialization, surplus Markdown
   block removal, one-occurrence deletion, stop-series behavior, legacy
   completion, and nested recurrence.
 * `src/shared/syncModel.test.ts`: the remote writer matches local series,
   surplus snapshot convergence, deletion, stop, and retry semantics.
 * `src/shared/markdownFormat.test.ts`: all recurrence and series metadata
-  round-trips through Markdown.
+  plus independent `dueTime` round-trip through Markdown.
+* `src/renderer/src/remoteTodoApi.test.ts`: protocol-8 rejection for edits and
+  completion, plus protocol-9 edit and completion successor round-trips for
+  `dayOfMonth` and `dueTime`.
+* `src/renderer/src/reminderScheduler.test.ts`: daily repeat, weekly repeat,
+  stable monthly repeat, rolling month-end notifications, and legacy nonzero
+  monthly reminder offsets remain idempotent and use the correct calendar day.
 
 ### 7. Wrong vs Correct
 
@@ -452,6 +486,13 @@ compatibility cleanup as a user-requested skipped date.
 
 Correct: retain one active keeper for the entire series and reserve
 `skippedDates` for explicit delete-this operations.
+
+Wrong: advance a monthly date with `addMonths` alone or store deadline time only
+inside `reminder`; February then permanently changes a 31st rule and disabling
+notifications erases the precise deadline.
+
+Correct: retain `dayOfMonth` as the durable intent, clamp each concrete month
+independently, and persist `dueTime` separately from notification delivery.
 
 Wrong: generate completion with `toISOString()` and derive the recurrence date
 by slicing its UTC date on both the client and VPS.
@@ -874,3 +915,78 @@ destroy the only current mirror.
 
 Correct: write and close a same-directory temporary file, then rename it over
 the destination after validation.
+
+## Scenario: Stable TodoList Display-Name Rename
+
+### 1. Scope / Trigger
+
+Use this contract whenever a TodoList display name changes in local Markdown or
+remote synchronization mode.
+
+### 2. Signatures
+
+```ts
+type RenameTodoListRequest = {
+  listId: string;
+  name: string;
+};
+
+TodoApi.renameTodoList(request: RenameTodoListRequest): Promise<TodoListDocument>
+```
+
+Remote operation: `renameList`. IPC channel: `todo:rename`. Sync protocol: `8`.
+Capability: `features.listRename`.
+
+### 3. Contracts
+
+* Normalize the name by trimming it and collapsing whitespace. Reject an empty
+  result with `EMPTY_LIST_NAME`.
+* Local mode updates only the matching registry summary and its `updatedAt`.
+  Preserve the list ID, Markdown `filePath`, storage mode, todo content, and
+  review content. Do not rename or move an external or managed Markdown file.
+* Remote mode applies one idempotent `renameList` operation, advances the
+  snapshot and list versions, and preserves `remote://<listId>` plus all list
+  content.
+* A client must verify protocol 8 and `features.listRename` before queueing. A
+  known older server rejects with `REMOTE_SERVER_INCOMPATIBLE`. An offline
+  client may queue only after compatible capabilities were cached.
+* The sidebar summary and active document title update from the returned
+  document. A failed write keeps the previous persisted name and the editor.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected behavior |
+|------|-------------------|
+| Local managed or external list | Registry name changes; ID and path remain unchanged |
+| Remote protocol 8 server | Operation persists and another snapshot read returns the new name |
+| Protocol 7 or missing capability | Reject before adding a pending operation |
+| Offline with cached protocol 8 support | Apply optimistically, queue once, and converge on reconnect |
+| Empty or whitespace-only name | Return `EMPTY_LIST_NAME`; preserve the previous name |
+| Missing list ID | Return `LIST_NOT_FOUND`; do not create a replacement list |
+
+### 5. Good/Base/Bad Cases
+
+* Good: treat the registry or remote snapshot name as display metadata while
+  keeping list identity and storage location stable.
+* Base: renaming an empty list updates only its summary metadata.
+* Bad: derive a new list ID from the name, rename the Markdown file, or send an
+  unknown operation to an older server that can acknowledge and discard it.
+
+### 6. Tests Required
+
+* `src/shared/syncModel.test.ts` asserts normalized names, stable identity/path,
+  unchanged todos, version updates, and empty-name rejection.
+* `src/renderer/src/remoteTodoApi.test.ts` asserts protocol-7 rejection,
+  protocol-8 round trip, and cached-capability offline queueing.
+* `scripts/verify-sync-server.cjs` persists and replays a rename across a server
+  restart while checking protocol 8 and `features.listRename`.
+* Isolated Electron verification covers context menu entry, selection, Enter,
+  outside-click save, Escape, reload persistence, and stable local paths.
+
+### 7. Wrong vs Correct
+
+Wrong: rename `Work.md` or create a new list identity when the user changes the
+sidebar label.
+
+Correct: update the registry or synchronized document name while retaining the
+same `listId`, `filePath`, todos, and reviews.

@@ -7,22 +7,28 @@ import {
 const datePattern = /^(\d{4})-(\d{2})-(\d{2})$/u;
 const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
 
+export const DEFAULT_TODO_DUE_TIME = "09:00";
+
 export const DEFAULT_TODO_REMINDER: TodoReminder = {
   offsetDays: 0,
-  time: "09:00"
+  time: DEFAULT_TODO_DUE_TIME
 };
+
+export function normalizeTodoTime(value: unknown): string | undefined {
+  return typeof value === "string" && timePattern.test(value) ? value : undefined;
+}
 
 export function normalizeTodoReminder(value: unknown): TodoReminder | undefined {
   if (!value || typeof value !== "object") return undefined;
   const candidate = value as { offsetDays?: unknown; time?: unknown };
+  const time = normalizeTodoTime(candidate.time);
   if (
     !isTodoReminderOffsetDays(candidate.offsetDays) ||
-    typeof candidate.time !== "string" ||
-    !timePattern.test(candidate.time)
+    !time
   ) {
     return undefined;
   }
-  return { offsetDays: candidate.offsetDays, time: candidate.time };
+  return { offsetDays: candidate.offsetDays, time };
 }
 
 export function calculateTodoReminderAt(
@@ -30,13 +36,26 @@ export function calculateTodoReminderAt(
   reminder: TodoReminder | undefined
 ): Date | null {
   const normalizedReminder = normalizeTodoReminder(reminder);
+  if (!normalizedReminder) return null;
+  const deadlineAt = calculateTodoDeadlineAt(dueDate, normalizedReminder.time);
+  if (!deadlineAt) return null;
+
+  deadlineAt.setDate(deadlineAt.getDate() - normalizedReminder.offsetDays);
+  return deadlineAt;
+}
+
+export function calculateTodoDeadlineAt(
+  dueDate: string | undefined,
+  dueTime: string | undefined
+): Date | null {
   const match = dueDate?.match(datePattern);
-  if (!normalizedReminder || !match) return null;
+  const normalizedTime = normalizeTodoTime(dueTime);
+  if (!match || !normalizedTime) return null;
 
   const year = Number.parseInt(match[1] ?? "", 10);
   const month = Number.parseInt(match[2] ?? "", 10);
   const day = Number.parseInt(match[3] ?? "", 10);
-  const [hourText, minuteText] = normalizedReminder.time.split(":");
+  const [hourText, minuteText] = normalizedTime.split(":");
   const hour = Number.parseInt(hourText ?? "", 10);
   const minute = Number.parseInt(minuteText ?? "", 10);
   const reminderAt = new Date(year, month - 1, day, hour, minute, 0, 0);
@@ -47,7 +66,6 @@ export function calculateTodoReminderAt(
   ) {
     return null;
   }
-  reminderAt.setDate(reminderAt.getDate() - normalizedReminder.offsetDays);
   return reminderAt;
 }
 

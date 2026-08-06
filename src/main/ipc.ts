@@ -11,6 +11,7 @@ import {
   moveTodo,
   openTodoList,
   readTodoList,
+  renameTodoList,
   removeTodoList,
   reorderTodo,
   revealFile,
@@ -28,6 +29,9 @@ export function registerIpcHandlers(): void {
   );
   ipcMain.handle("todo:open", () => withErrors(openTodoList));
   ipcMain.handle("todo:read", (_event, listId) => withErrors(() => readTodoList(listId)));
+  ipcMain.handle("todo:rename", (_event, request) =>
+    withErrors(() => renameTodoList(request))
+  );
   ipcMain.handle("todo:add", (_event, request) => withErrors(() => addTodo(request)));
   ipcMain.handle("todo:toggle", (_event, request) =>
     withErrors(() => toggleTodo(request))

@@ -22,17 +22,17 @@ Markdown TodoList can use local Markdown files as its source of truth, or connec
 
 Download the latest version from [GitHub Releases](https://github.com/AXing567/MarkdownTodoList/releases/latest).
 
-Current stable release: **v0.8.3**.
+Current stable release: **v0.8.6**.
 
 | Platform | File | Usage |
 | --- | --- | --- |
 | Windows | `Markdown TodoList <version>.exe` | Portable build; download and run without installation; use the exact filename shown in Releases |
-| Android | `MarkdownTodoList-android-debug-<version>.apk` | Android 7.0 or later; sideloading permission may be required |
+| Android | `MarkdownTodoList-android-release-<version>.apk` | Android 7.0 or later; sideloading permission may be required |
 | Private sync server | `MarkdownTodoList-server-vps-<version>-<build>.tar.gz` | Optional; for syncing Windows and Android clients |
 
-> The Windows portable executable is currently unsigned and may trigger a SmartScreen warning on first launch. The Android build is a debug APK intended for personal devices, not an app-store package.
+> The `v0.8.3` Windows portable executable remains unsigned and Android remains a debug APK. Starting with `v0.8.4`, the project supports a free local signing workflow: Windows uses a current-user-trusted self-signed certificate and Android uses a permanent release keystore. A Windows self-signed certificate does not gain public SmartScreen reputation, and a GitHub-sideloaded APK may still require unknown-source permission.
 
-> **v0.8.3 update:** Adds a desktop floating focus queue, independent P0/P1/P2 scrolling, and collapsible subtask groups. Precise deadlines now show a live same-day remaining or overdue countdown in both the main window and the floating queue. Desktop popovers and the full todo editor have also been corrected. The sync protocol and VPS server are unchanged and require no upgrade.
+> **v0.8.6 update:** Recurring todos no longer require a manually selected full date. Daily rules derive the next deadline from the current time, weekly rules accept one or more weekdays, and monthly rules accept a day of month. Days 29/30/31 clamp to the current month's last day and recover in later months. Deadline time is independent from the system-notification toggle, and unfinished recurring todos continue to remind without creating duplicate rows. This feature requires sync protocol 9, so self-hosted servers must be upgraded with the clients.
 
 ## Features
 
@@ -44,6 +44,8 @@ Current stable release: **v0.8.3**.
 - Drag sorting, cross-priority moves, and one-click move to the top of a group
 - Editing, rapid deletion, undo, and `Ctrl+F` search
 - Created dates, completion timestamps, due dates, and date-range filters
+- Automatic recurring deadlines by day, selected weekdays, or day of month
+- Rename a sidebar list from its context menu without changing its ID or local Markdown path
 - A draggable always-on-top Windows focus queue with adjustable transparency
 - Independent desktop scrolling for P0, P1, and P2 with a complete expanding editor
 - Markdown import, export, and direct file management for local lists
@@ -146,16 +148,35 @@ npm run package
 # Windows portable executable in release/
 npm run dist
 
+# One-time signing vault setup outside the repository
+npm run signing:setup
+
+# One-time current-user Windows trust confirmation
+npm run signing:trust-windows
+
+# Signed Windows portable executable
+npm run dist:signed
+
 # Android debug APK
 npm run build:pwa
 npm run android:sync
 npm run android:build
+
+# Signed Android release APK
+npm run android:dist:signed
+
+# Verify both formal signed artifacts
+npm run signing:verify
 
 # PWA static files and sync server
 npm run build:pwa
 ```
 
 The compiled sync server entry point is `out/server/server/index.js`; renderer assets are written to `out/renderer/`.
+
+Signed builds additionally require PowerShell 7 (`pwsh.exe`), Java/`keytool`, and Android SDK Build Tools with `apksigner`.
+
+The signing vault defaults to `%USERPROFILE%\Documents\MarkdownTodoList-signing`; private keys and DPAPI secret files never enter Git. The Windows root-trust command shows one system certificate warning; confirm only the SHA-256 fingerprint printed by the script. The first migration from the old debug APK to the release certificate requires confirming cloud sync and the local mirror, uninstalling the old app once, and installing the release APK. Later versions can update in place as long as the same keystore is retained. Run `npm run signing:show-recovery -- -AcknowledgeSecretOutput` only in a private terminal, then store the recovery values in a password manager.
 
 ## Technology
 

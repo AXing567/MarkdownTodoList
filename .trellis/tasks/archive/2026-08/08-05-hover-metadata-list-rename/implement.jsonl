@@ -1,0 +1,9 @@
+{"file":"src/shared/todoTypes.ts","reason":"rename request, operation, API, and capability contracts"}
+{"file":"src/shared/syncModel.ts","reason":"remote rename state transition"}
+{"file":"src/main/todoService.ts","reason":"local registry-backed rename"}
+{"file":"src/main/ipc.ts","reason":"desktop IPC boundary"}
+{"file":"src/preload/index.ts","reason":"renderer bridge"}
+{"file":"src/renderer/src/remoteTodoApi.ts","reason":"offline queue and capability negotiation"}
+{"file":"src/renderer/src/App.tsx","reason":"sidebar context menu and inline rename"}
+{"file":"src/renderer/src/styles.css","reason":"hover metadata and rename presentation"}
+{"file":"src/server/index.ts","reason":"protocol capability"}

@@ -21,7 +21,7 @@ import {
   normalizeTodoRecurrenceSeries,
   reconcileScheduledRecurringTodos
 } from "./recurrence";
-import { normalizeTodoReminder } from "./reminder";
+import { normalizeTodoReminder, normalizeTodoTime } from "./reminder";
 import { cloneRuleReviewRecord, normalizeRuleReviewRecord, normalizeRuleReviewRecords } from "./ruleReview";
 
 type ApplySyncOperationOptions = {
@@ -87,6 +87,12 @@ export function applySyncOperation(
       });
       break;
     }
+    case "renameList": {
+      const list = requireList(lists, operation.payload.listId);
+      list.name = normalizeListName(operation.payload.name);
+      touchList(list, timestamp, version);
+      break;
+    }
     case "removeList": {
       const nextLists = lists.filter((list) => list.id !== operation.payload.listId);
       if (nextLists.length === lists.length) {
@@ -117,6 +123,13 @@ export function applySyncOperation(
       };
       if (operation.payload.dueDate) {
         todo.dueDate = operation.payload.dueDate;
+      }
+      if (operation.payload.dueTime !== undefined) {
+        const dueTime = normalizeTodoTime(operation.payload.dueTime);
+        if (!todo.dueDate || !dueTime) {
+          throw new SyncModelError("INVALID_REMINDER", "截止时间无效");
+        }
+        todo.dueTime = dueTime;
       }
       if (operation.payload.recurrence) {
         const recurrence = normalizeTodoRecurrence(operation.payload.recurrence);
@@ -234,7 +247,19 @@ export function applySyncOperation(
           todo.dueDate = operation.payload.dueDate;
         } else {
           delete todo.dueDate;
+          delete todo.dueTime;
           delete todo.reminder;
+        }
+      }
+      if (operation.payload.dueTime !== undefined) {
+        if (operation.payload.dueTime === null) {
+          delete todo.dueTime;
+        } else {
+          const dueTime = normalizeTodoTime(operation.payload.dueTime);
+          if (!todo.dueDate || !dueTime) {
+            throw new SyncModelError("INVALID_REMINDER", "截止时间无效");
+          }
+          todo.dueTime = dueTime;
         }
       }
       if (operation.payload.recurrence !== undefined) {

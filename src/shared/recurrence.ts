@@ -4,6 +4,7 @@ import {
   addWeeks,
   differenceInCalendarISOWeeks,
   format,
+  getDaysInMonth,
   getISODay,
   isAfter,
   isBefore,
@@ -19,7 +20,7 @@ import {
   type TodoRecurrenceSeries,
   type TodoWeekday
 } from "./todoTypes";
-import { normalizeTodoReminder } from "./reminder";
+import { normalizeTodoReminder, normalizeTodoTime } from "./reminder";
 
 const datePattern = /^\d{4}-\d{2}-\d{2}$/u;
 export const RECURRENCE_MATERIALIZATION_DAYS = 14;
@@ -36,6 +37,7 @@ export function normalizeTodoRecurrence(value: unknown): TodoRecurrence | undefi
     unit?: unknown;
     interval?: unknown;
     weekdays?: unknown;
+    dayOfMonth?: unknown;
     timeZone?: unknown;
     skippedDates?: unknown;
   };
@@ -53,6 +55,18 @@ export function normalizeTodoRecurrence(value: unknown): TodoRecurrence | undefi
     unit: candidate.unit,
     interval: candidate.interval
   };
+  if (candidate.dayOfMonth !== undefined) {
+    if (
+      candidate.unit !== "month" ||
+      typeof candidate.dayOfMonth !== "number" ||
+      !Number.isInteger(candidate.dayOfMonth) ||
+      candidate.dayOfMonth < 1 ||
+      candidate.dayOfMonth > 31
+    ) {
+      return undefined;
+    }
+    recurrence.dayOfMonth = candidate.dayOfMonth;
+  }
   if (
     candidate.weekdays !== undefined ||
     candidate.timeZone !== undefined ||
@@ -114,6 +128,8 @@ export function createNextRecurringMetadata(
     recurrence,
     recurrenceKey: createRecurrenceKey(todo.id, completedAt)
   };
+  const dueTime = normalizeTodoTime(todo.dueTime ?? todo.reminder?.time);
+  if (dueTime) metadata.dueTime = dueTime;
   const reminder = normalizeTodoReminder(todo.reminder);
   if (reminder) metadata.reminder = reminder;
   return metadata;
@@ -143,6 +159,61 @@ export function calculateNextRecurrenceDate(
     attempts += 1;
   }
   return format(next, "yyyy-MM-dd");
+}
+
+export function calculateFirstRecurrenceDate(
+  now: Date,
+  recurrence: TodoRecurrence,
+  dueTime: string
+): string {
+  if (!isValid(now)) throw new Error("INVALID_RECURRENCE_DATE");
+  const normalized = normalizeTodoRecurrence(recurrence);
+  const normalizedTime = normalizeTodoTime(dueTime);
+  if (!normalized || !normalizedTime) throw new Error("INVALID_RECURRENCE_RULE");
+
+  const current = getLocalDateTime(now);
+  const today = parseISO(current.date);
+  const todayStillAvailable = current.time < normalizedTime;
+
+  if (normalized.unit === "day") {
+    return format(todayStillAvailable ? today : addDays(today, normalized.interval), "yyyy-MM-dd");
+  }
+
+  if (isScheduledRecurrence(normalized)) {
+    const fromDate = todayStillAvailable
+      ? current.date
+      : format(addDays(today, 1), "yyyy-MM-dd");
+    const throughDate = format(
+      addDays(today, Math.max(14, normalized.interval * 14)),
+      "yyyy-MM-dd"
+    );
+    const [nextDate] = calculateScheduledRecurrenceDates(
+      current.date,
+      fromDate,
+      throughDate,
+      normalized
+    );
+    if (!nextDate) throw new Error("RECURRENCE_DATE_NOT_FOUND");
+    return nextDate;
+  }
+
+  if (normalized.unit === "week") {
+    return format(todayStillAvailable ? today : addWeeks(today, normalized.interval), "yyyy-MM-dd");
+  }
+
+  const dayOfMonth = normalized.dayOfMonth ?? today.getDate();
+  const currentMonthDate = createMonthlyOccurrenceDate(today, 0, dayOfMonth);
+  const currentMonthDateKey = format(currentMonthDate, "yyyy-MM-dd");
+  if (
+    currentMonthDateKey > current.date ||
+    (currentMonthDateKey === current.date && todayStillAvailable)
+  ) {
+    return currentMonthDateKey;
+  }
+  return format(
+    createMonthlyOccurrenceDate(today, normalized.interval, dayOfMonth),
+    "yyyy-MM-dd"
+  );
 }
 
 export function createRecurrenceKey(todoId: string, completedAt: string): string {
@@ -330,7 +401,25 @@ function advanceDate(date: Date, recurrence: TodoRecurrence): Date {
   if (!isValid(date)) throw new Error("INVALID_RECURRENCE_DATE");
   if (recurrence.unit === "day") return addDays(date, recurrence.interval);
   if (recurrence.unit === "week") return addWeeks(date, recurrence.interval);
-  return addMonths(date, recurrence.interval);
+  return recurrence.dayOfMonth
+    ? createMonthlyOccurrenceDate(date, recurrence.interval, recurrence.dayOfMonth)
+    : addMonths(date, recurrence.interval);
+}
+
+function createMonthlyOccurrenceDate(date: Date, monthOffset: number, dayOfMonth: number): Date {
+  const month = addMonths(new Date(date.getFullYear(), date.getMonth(), 1), monthOffset);
+  return new Date(
+    month.getFullYear(),
+    month.getMonth(),
+    Math.min(dayOfMonth, getDaysInMonth(month))
+  );
+}
+
+function getLocalDateTime(date: Date): { date: string; time: string } {
+  return {
+    date: format(date, "yyyy-MM-dd"),
+    time: format(date, "HH:mm")
+  };
 }
 
 function normalizeCompletionDate(completedAt: string): string {
@@ -435,6 +524,7 @@ function createScheduledTodo(
     completed: false,
     createdAt: timestamp,
     dueDate: occurrenceDate,
+    ...(source.dueTime ? { dueTime: source.dueTime } : {}),
     recurrence,
     recurrenceSeries: {
       id: series.id,

@@ -69,9 +69,10 @@ your reverse proxy if you already use one.
 ## API
 
 * `GET /health` does not require authentication and reports the protocol version.
-* `GET /api/capabilities` reports protocol 7 and the `nestedTodos`, `backups`,
+* `GET /api/capabilities` reports protocol 9 and the `nestedTodos`, `backups`,
   `recurringTodos`, `dueDateReminders`, `crossPriorityMoves`, and
-  `multiWeekdayRecurrence`, and `ruleBasedReviews` feature flags.
+  `multiWeekdayRecurrence`, `ruleBasedReviews`, `listRename`, and
+  `automaticRecurrenceDeadlines` feature flags.
 * `GET /api/snapshot` requires `Authorization: Bearer <TODO_ACCESS_KEY>`.
 * `POST /api/operations` requires the same authorization header.
   Each operation ID is a durable idempotency key. The server persists an
@@ -89,6 +90,10 @@ your reverse proxy if you already use one.
   structured statistics, a rule version, and a generated timestamp. Clients
   require a confirmed `ruleBasedReviews` capability before queueing this
   operation, so protocol-6 servers cannot silently discard review history.
+  Protocol 8 adds stable TodoList display-name renaming. Protocol 9 preserves
+  recurrence `dayOfMonth` and independent `dueTime` fields so recurring
+  deadlines can be derived without a manually selected date and without tying
+  deadline time to notification delivery.
 * `GET /api/backups` lists backup summaries.
 * `GET /api/backup-policy` reports the effective per-reason retention limits.
 * `GET /api/backups/:backupId` downloads one complete backup record.

@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Clipboard,
   Circle,
+  Clock3,
   Download,
   Eye,
   EyeOff,
@@ -24,6 +25,9 @@ import {
   LogOut,
   MapPin,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -70,13 +74,15 @@ import {
   type TodoListDocument,
   type TodoListSummary,
   type TodoReminder,
+  type TodoRecurrence,
   type TodoRecurrenceUnit,
   type TodoWeekday,
   type UpdateTodoRequest
 } from "../../shared/todoTypes";
 import { createClientId, exportListToMarkdown } from "../../shared/syncModel";
+import { calculateFirstRecurrenceDate } from "../../shared/recurrence";
 import { isValidRuleReviewDate } from "../../shared/ruleReview";
-import { DEFAULT_TODO_REMINDER } from "../../shared/reminder";
+import { DEFAULT_TODO_DUE_TIME, normalizeTodoTime } from "../../shared/reminder";
 import {
   createTodoApi,
   deleteSavedRemoteConfig,
@@ -97,6 +103,11 @@ import {
   subscribeToTodoReminderActions,
   type TodoReminderTarget
 } from "./reminderScheduler";
+import {
+  readSidebarPreferences,
+  writeSidebarPreferences,
+  type SidebarPreferences
+} from "./sidebarPreferences";
 import { defaultAiReviewPrompt, generateAiReview } from "./aiReview";
 import {
   filterTodosByExpandedSubtaskGroups,
@@ -123,6 +134,7 @@ import {
 } from "./dateReview";
 import { useMinuteClock } from "./useMinuteClock";
 import { createDeadlineReminder, isPointerTargetOutsideElement } from "./todoEdit";
+import { calculateTodoMetaOffset } from "./todoMetaVisibility";
 import {
   closeDetailsPopovers,
   closeDetailsPopoversOutsideTarget
@@ -171,8 +183,9 @@ type EditingTodoState = {
   recurrenceInterval: number;
   recurrenceWeekdays: TodoWeekday[];
   recurrenceWeekdaysConfigured: boolean;
+  recurrenceDayOfMonth: number;
   reminderEnabled: boolean;
-  reminderTime: string;
+  dueTime: string;
 };
 
 type SettingsTab = "sync" | "backup" | "ai" | "shortcuts";
@@ -188,6 +201,22 @@ type TodoContextMenuState = {
   todo: TodoItem;
   x: number;
   y: number;
+};
+
+type ListContextMenuState = {
+  listId: string;
+  x: number;
+  y: number;
+};
+
+type EditingListNameState = {
+  listId: string;
+  name: string;
+};
+
+type RevealedTodoMetaState = {
+  todoId: string;
+  offsetY: number;
 };
 
 type DraggingTodoState = {
@@ -245,6 +274,10 @@ const todoContextMenuSize = {
   itemHeight: 42,
   verticalChrome: 12
 };
+const listContextMenuSize = {
+  width: 152,
+  height: 54
+};
 
 const emptyDrafts: DraftByPriority = {
   P0: "",
@@ -295,10 +328,20 @@ export function App(): ReactElement {
   const [subtaskDraft, setSubtaskDraft] = useState<SubtaskDraftState | null>(null);
   const [savingSubtaskParentId, setSavingSubtaskParentId] = useState<string | null>(null);
   const [todoContextMenu, setTodoContextMenu] = useState<TodoContextMenuState | null>(null);
+  const [listContextMenu, setListContextMenu] = useState<ListContextMenuState | null>(null);
+  const [editingListName, setEditingListName] = useState<EditingListNameState | null>(null);
+  const [savingListRenameId, setSavingListRenameId] = useState<string | null>(null);
+  const [revealedTodoMeta, setRevealedTodoMeta] = useState<RevealedTodoMetaState | null>(
+    null
+  );
   const [draggingTodo, setDraggingTodo] = useState<DraggingTodoState | null>(null);
   const [todoDropTarget, setTodoDropTarget] = useState<TodoDropTargetState | null>(null);
   const [isCreateSheetOpen, setIsCreateSheetOpen] = useState(false);
   const [isSettingsSheetOpen, setIsSettingsSheetOpen] = useState(false);
+  const [sidebarPreferences, setSidebarPreferences] = useState<SidebarPreferences>(() =>
+    readSidebarPreferences(() => window.localStorage)
+  );
+  const sidebarPreferencesRef = useRef(sidebarPreferences);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("sync");
   const [shortcutSettings, setShortcutSettings] = useState<ShortcutSettings>(() =>
     readShortcutSettings(window.localStorage)
@@ -368,6 +411,9 @@ export function App(): ReactElement {
   const subtaskInputRef = useRef<HTMLTextAreaElement | null>(null);
   const savingSubtaskParentIdsRef = useRef<Set<string>>(new Set());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listRenameInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelledListRenameBlurRef = useRef<string | null>(null);
+  const savingListRenameIdsRef = useRef<Set<string>>(new Set());
   const headerMoreMenuRef = useRef<HTMLDetailsElement | null>(null);
   const dateFilterDisclosureRef = useRef<HTMLDetailsElement | null>(null);
   const searchResultElementsRef = useRef<Map<string, HTMLLIElement>>(new Map());
@@ -483,17 +529,19 @@ export function App(): ReactElement {
   }, [activeList?.id]);
 
   useEffect(() => {
-    if (!todoContextMenu) {
+    if (!todoContextMenu && !listContextMenu) {
       return;
     }
 
     function closeContextMenu(): void {
       setTodoContextMenu(null);
+      setListContextMenu(null);
     }
 
     function closeContextMenuOnEscape(event: KeyboardEvent): void {
       if (event.key === "Escape") {
         setTodoContextMenu(null);
+        setListContextMenu(null);
       }
     }
 
@@ -508,7 +556,74 @@ export function App(): ReactElement {
       window.removeEventListener("resize", closeContextMenu);
       window.removeEventListener("scroll", closeContextMenu, true);
     };
-  }, [todoContextMenu]);
+  }, [listContextMenu, todoContextMenu]);
+
+  useEffect(() => {
+    if (!editingListName) return;
+    const frameId = window.requestAnimationFrame(() => {
+      listRenameInputRef.current?.focus();
+      listRenameInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [editingListName?.listId]);
+
+  useEffect(() => {
+    const todoId = revealedTodoMeta?.todoId;
+    if (!todoId) return;
+
+    let frameId: number | null = null;
+    const measure = () => {
+      frameId = null;
+      const row = searchResultElementsRef.current.get(todoId);
+      const list = row?.closest<HTMLElement>(".todo-list");
+      const meta = row?.querySelector<HTMLElement>(".todo-meta-row");
+      if (!row || !list || !meta) return;
+
+      const rowRect = row.getBoundingClientRect();
+      const listRect = list.getBoundingClientRect();
+      const metaRect = meta.getBoundingClientRect();
+      const appliedOffset = Number.parseFloat(
+        meta.style.transform.match(/translateY\((-?[\d.]+)px\)/u)?.[1] ?? "0"
+      );
+      const naturalMetaTop = metaRect.top - appliedOffset;
+      const naturalMetaBottom = metaRect.bottom - appliedOffset;
+      const visibleTop = Math.max(rowRect.top, listRect.top) + 1;
+      const visibleBottom = Math.min(rowRect.bottom, listRect.bottom) - 1;
+      const offsetY = calculateTodoMetaOffset({
+        naturalTop: naturalMetaTop,
+        naturalBottom: naturalMetaBottom,
+        visibleTop,
+        visibleBottom
+      });
+      setRevealedTodoMeta((current) =>
+        current?.todoId === todoId && current.offsetY !== offsetY
+          ? { todoId, offsetY }
+          : current
+      );
+    };
+    const scheduleMeasure = () => {
+      if (frameId !== null) window.cancelAnimationFrame(frameId);
+      frameId = window.requestAnimationFrame(measure);
+    };
+
+    const row = searchResultElementsRef.current.get(todoId);
+    const list = row?.closest<HTMLElement>(".todo-list");
+    const meta = row?.querySelector<HTMLElement>(".todo-meta-row");
+    const resizeObserver = new ResizeObserver(scheduleMeasure);
+    if (row) resizeObserver.observe(row);
+    if (list) resizeObserver.observe(list);
+    if (meta) resizeObserver.observe(meta);
+    window.addEventListener("scroll", scheduleMeasure, true);
+    window.addEventListener("resize", scheduleMeasure);
+    scheduleMeasure();
+
+    return () => {
+      resizeObserver.disconnect();
+      window.removeEventListener("scroll", scheduleMeasure, true);
+      window.removeEventListener("resize", scheduleMeasure);
+      if (frameId !== null) window.cancelAnimationFrame(frameId);
+    };
+  }, [revealedTodoMeta?.todoId]);
 
   useEffect(() => {
     const getDesktopPopovers = () => [
@@ -1157,6 +1272,52 @@ export function App(): ReactElement {
     }, getTodoCompletionMessage(todo, nextCompleted));
   }
 
+  function openListContextMenu(event: MouseEvent<HTMLButtonElement>, listId: string): void {
+    event.preventDefault();
+    event.stopPropagation();
+    setTodoContextMenu(null);
+    setListContextMenu({
+      listId,
+      x: clampMenuPosition(event.clientX, window.innerWidth, listContextMenuSize.width),
+      y: clampMenuPosition(event.clientY, window.innerHeight, listContextMenuSize.height)
+    });
+  }
+
+  function beginListRename(listId: string): void {
+    const list = lists.find((item) => item.id === listId);
+    setListContextMenu(null);
+    if (!list) return;
+    cancelledListRenameBlurRef.current = null;
+    setEditingListName({ listId, name: list.name });
+  }
+
+  async function saveListRename(listId: string, draftName: string): Promise<void> {
+    const api = todoApi;
+    if (!api || savingListRenameIdsRef.current.has(listId)) return;
+    const name = draftName.trim().replace(/\s+/gu, " ");
+    if (!name) {
+      setStatus({ kind: "error", message: "TodoList 名称不能为空" });
+      window.requestAnimationFrame(() => listRenameInputRef.current?.focus());
+      return;
+    }
+
+    savingListRenameIdsRef.current.add(listId);
+    setSavingListRenameId(listId);
+    activeMutationListIdRef.current = listId;
+    await runAction(async () => {
+      try {
+        const document = await api.renameTodoList({ listId, name });
+        setLists(await api.listTodoLists());
+        if (activeListIdRef.current === listId) setActiveDocument(document);
+        setEditingListName((current) => (current?.listId === listId ? null : current));
+      } finally {
+        if (activeMutationListIdRef.current === listId) activeMutationListIdRef.current = null;
+      }
+    }, "已重命名列表");
+    savingListRenameIdsRef.current.delete(listId);
+    setSavingListRenameId((current) => (current === listId ? null : current));
+  }
+
   async function persistTodoCompletion(
     documentBeforeChange: TodoListDocument,
     todo: TodoItem,
@@ -1308,9 +1469,9 @@ export function App(): ReactElement {
       recurrenceUnit,
       recurrenceInterval,
       recurrenceWeekdays,
-      recurrenceWeekdaysConfigured,
+      recurrenceDayOfMonth,
       reminderEnabled,
-      reminderTime
+      dueTime
     } = edit;
     const nextText = text.trim();
     if (
@@ -1322,62 +1483,74 @@ export function App(): ReactElement {
     }
     if (
       recurrenceUnit === "week" &&
-      recurrenceWeekdaysConfigured &&
       recurrenceWeekdays.length === 0
     ) {
       setStatus({ kind: "error", message: "按周重复至少需要选择一个星期。" });
       return;
     }
-    if (recurrenceUnit === "week" && recurrenceWeekdaysConfigured && !dueDate) {
-      setStatus({ kind: "error", message: "多星期重复需要先设置截止日期。" });
+    if (
+      recurrenceUnit === "month" &&
+      (!Number.isInteger(recurrenceDayOfMonth) ||
+        recurrenceDayOfMonth < 1 ||
+        recurrenceDayOfMonth > 31)
+    ) {
+      setStatus({ kind: "error", message: "每月日期需要在 1 到 31 之间" });
       return;
     }
-    const recurrence: TodoItem["recurrence"] | null =
-      recurrenceUnit === "none"
-        ? null
-        : recurrenceUnit === "week" && recurrenceWeekdaysConfigured
-          ? {
-              unit: recurrenceUnit,
-              interval: recurrenceInterval,
-              weekdays: [...recurrenceWeekdays].sort((left, right) => left - right),
-              timeZone: getCurrentTimeZone(),
-              ...(todo.recurrence?.skippedDates
-                ? { skippedDates: [...todo.recurrence.skippedDates] }
-                : {})
-            }
-          : { unit: recurrenceUnit, interval: recurrenceInterval };
-    const nextDueDate =
-      recurrence?.unit === "week" && recurrence.weekdays?.length && dueDate
-        ? getSelectedDateOnOrAfter(dueDate, recurrence.weekdays)
-        : dueDate;
+    const recurrence = createRecurrenceFromEdit(edit, todo.recurrence);
+    const normalizedDueTime = normalizeTodoTime(dueTime);
+    if ((recurrence || dueDate || reminderEnabled) && !normalizedDueTime) {
+      setStatus({ kind: "error", message: "截止时间无效" });
+      return;
+    }
+    const recurrenceChanged = !isSameRecurrence(todo.recurrence, recurrence);
+    const previousDueTime = todo.dueTime ?? todo.reminder?.time ?? DEFAULT_TODO_DUE_TIME;
+    let nextDueDate = dueDate;
+    if (
+      recurrence &&
+      normalizedDueTime &&
+      (recurrenceChanged || previousDueTime !== normalizedDueTime || !nextDueDate)
+    ) {
+      try {
+        nextDueDate = calculateFirstRecurrenceDate(new Date(), recurrence, normalizedDueTime);
+      } catch {
+        setStatus({ kind: "error", message: "无法根据重复规则计算下次截止日期" });
+        return;
+      }
+    }
+    const nextDueTime = nextDueDate && normalizedDueTime ? normalizedDueTime : null;
     const recurrenceSeries =
       recurrence?.unit === "week" && recurrence.weekdays?.length && nextDueDate
         ? {
             id: todo.recurrenceSeries?.id ?? createClientId("series"),
-            anchorDate: todo.recurrenceSeries?.anchorDate ?? nextDueDate,
+            anchorDate:
+              recurrenceChanged || !todo.recurrenceSeries?.anchorDate
+                ? nextDueDate
+                : todo.recurrenceSeries.anchorDate,
             occurrenceDate: nextDueDate
           }
         : null;
-    const recurrenceChanged = !isSameRecurrence(todo.recurrence, recurrence);
     const recurrenceSeriesChanged = !isSameRecurrenceSeries(
       todo.recurrenceSeries,
       recurrenceSeries
     );
-    if (reminderEnabled && !dueDate) {
-      setStatus({ kind: "error", message: "请先设置截止日期" });
+    if (reminderEnabled && !nextDueDate) {
+      setStatus({ kind: "error", message: "请先设置截止日期或重复规则" });
       return;
     }
-    const reminder = createDeadlineReminder(reminderEnabled, reminderTime);
+    const reminder = createDeadlineReminder(reminderEnabled, normalizedDueTime ?? "");
     if (reminderEnabled && !reminder) {
       setStatus({ kind: "error", message: "截止时间无效" });
       return;
     }
     const reminderChanged = !isSameReminder(todo.reminder, reminder);
+    const dueTimeChanged = (todo.dueTime ?? null) !== nextDueTime;
     if (
       nextText === todo.text &&
       nextDueDate === (todo.dueDate ?? "") &&
       !recurrenceChanged &&
       !recurrenceSeriesChanged &&
+      !dueTimeChanged &&
       !reminderChanged
     ) {
       setEditingTodo((current) => (current === edit ? null : current));
@@ -1404,6 +1577,7 @@ export function App(): ReactElement {
           text: nextText,
           dueDate: nextDueDate || null
         };
+        if (dueTimeChanged) request.dueTime = nextDueTime;
         if (recurrenceChanged) request.recurrence = recurrence;
         if (
           recurrenceSeriesChanged ||
@@ -1644,8 +1818,10 @@ export function App(): ReactElement {
       recurrenceWeekdays:
         todo.recurrence?.weekdays ?? [getIsoWeekday(todo.dueDate ?? getTodayDateKey())],
       recurrenceWeekdaysConfigured: Boolean(todo.recurrence?.weekdays?.length),
+      recurrenceDayOfMonth:
+        todo.recurrence?.dayOfMonth ?? getDayOfMonth(todo.dueDate ?? getTodayDateKey()),
       reminderEnabled: Boolean(todo.reminder),
-      reminderTime: todo.reminder?.time ?? DEFAULT_TODO_REMINDER.time
+      dueTime: todo.dueTime ?? todo.reminder?.time ?? DEFAULT_TODO_DUE_TIME
     });
   }
 
@@ -1662,6 +1838,19 @@ export function App(): ReactElement {
     }
     setSubtaskViewPreferences(next);
     return true;
+  }
+
+  function toggleSidebar(): void {
+    const next: SidebarPreferences = {
+      version: 1,
+      collapsed: !sidebarPreferencesRef.current.collapsed
+    };
+    if (!writeSidebarPreferences(() => window.localStorage, next)) {
+      setStatus({ kind: "error", message: "无法保存侧边栏状态，请检查本地存储权限" });
+      return;
+    }
+    sidebarPreferencesRef.current = next;
+    setSidebarPreferences(next);
   }
 
   function ensureSubtaskGroupExpanded(parentId: string): void {
@@ -1843,6 +2032,20 @@ export function App(): ReactElement {
       todo,
       x: clampMenuPosition(x, window.innerWidth, todoContextMenuSize.width),
       y: clampMenuPosition(y, window.innerHeight, menuHeight)
+    });
+  }
+
+  function revealTodoMeta(todoId: string): void {
+    if (!window.matchMedia("(min-width: 981px)").matches) return;
+    setRevealedTodoMeta((current) =>
+      current?.todoId === todoId ? current : { todoId, offsetY: 0 }
+    );
+  }
+
+  function hideTodoMetaWhenInactive(todoId: string, row: HTMLLIElement): void {
+    window.requestAnimationFrame(() => {
+      if (row.matches(":hover") || row.contains(document.activeElement)) return;
+      setRevealedTodoMeta((current) => (current?.todoId === todoId ? null : current));
     });
   }
 
@@ -2612,19 +2815,64 @@ export function App(): ReactElement {
               key={list.id}
               className={list.id === activeList?.id ? "list-row active" : "list-row"}
             >
-              <button
-                className="list-item"
-                type="button"
-                onClick={() => void selectList(list.id)}
-              >
-                <span>{list.name}</span>
-                <small>{list.storage === "remote" ? "云端同步" : list.storage === "managed" ? "项目内" : "外部文件"}</small>
-              </button>
+              {editingListName?.listId === list.id ? (
+                <form
+                  className="list-rename-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveListRename(list.id, editingListName.name);
+                  }}
+                >
+                  <input
+                    ref={listRenameInputRef}
+                    value={editingListName.name}
+                    aria-label={`重命名列表：${list.name}`}
+                    disabled={savingListRenameId === list.id}
+                    onChange={(event) =>
+                      setEditingListName({ listId: list.id, name: event.target.value })
+                    }
+                    onBlur={() => {
+                      if (cancelledListRenameBlurRef.current === list.id) {
+                        cancelledListRenameBlurRef.current = null;
+                        return;
+                      }
+                      void saveListRename(list.id, editingListName.name);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void saveListRename(list.id, editingListName.name);
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        cancelledListRenameBlurRef.current = list.id;
+                        setEditingListName(null);
+                      }
+                    }}
+                  />
+                </form>
+              ) : (
+                <button
+                  className="list-item"
+                  type="button"
+                  onClick={() => void selectList(list.id)}
+                  onContextMenu={(event) => openListContextMenu(event, list.id)}
+                >
+                  <span>{list.name}</span>
+                  <small>
+                    {list.storage === "remote"
+                      ? "云端同步"
+                      : list.storage === "managed"
+                        ? "项目内"
+                        : "外部文件"}
+                  </small>
+                </button>
+              )}
               <button
                 className="icon-button remove-list-button"
                 type="button"
                 title={isRemoteMode ? "删除列表" : "移除出列表"}
                 aria-label={`${isRemoteMode ? "删除列表" : "移除出列表"}：${list.name}`}
+                disabled={editingListName?.listId === list.id || savingListRenameId === list.id}
                 onClick={() => void removeListFromApp(list.id)}
               >
                 <Trash2 size={16} />
@@ -2637,7 +2885,7 @@ export function App(): ReactElement {
   }
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell${sidebarPreferences.collapsed ? " sidebar-collapsed" : ""}`}>
       <header className="mobile-topbar">
         <button
           className="icon-button"
@@ -2681,7 +2929,7 @@ export function App(): ReactElement {
         </div>
       </header>
 
-      <aside className="sidebar">
+      <aside className="sidebar" id="app-sidebar">
         <div className="sidebar-header">
           <div>
             <h1>Markdown TodoList</h1>
@@ -2737,67 +2985,104 @@ export function App(): ReactElement {
         )}
       </aside>
 
+      {listContextMenu ? (
+        <div
+          className="todo-context-menu list-context-menu"
+          style={{ left: listContextMenu.x, top: listContextMenu.y }}
+          role="menu"
+          aria-label="列表操作"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <button
+            className="todo-context-menu-item"
+            type="button"
+            role="menuitem"
+            onClick={() => beginListRename(listContextMenu.listId)}
+          >
+            <Pencil size={15} />
+            重命名
+          </button>
+        </div>
+      ) : null}
+
       <section className="workspace">
         <header className="workspace-header">
-          {activeList ? (
-            <>
+          <div className="workspace-title-area">
+            <button
+              className="icon-button sidebar-toggle"
+              type="button"
+              title={sidebarPreferences.collapsed ? "展开侧边栏" : "收起侧边栏"}
+              aria-label={sidebarPreferences.collapsed ? "展开侧边栏" : "收起侧边栏"}
+              aria-controls="app-sidebar"
+              aria-expanded={!sidebarPreferences.collapsed}
+              onClick={toggleSidebar}
+            >
+              {sidebarPreferences.collapsed ? (
+                <PanelLeftOpen size={18} />
+              ) : (
+                <PanelLeftClose size={18} />
+              )}
+            </button>
+            {activeList ? (
               <div className="title-block">
                 <h2>{activeList.name}</h2>
                 <p title={activeList.filePath}>
                   {activeList.storage === "remote" ? "云端同步列表" : activeList.filePath}
                 </p>
               </div>
-              <div className="header-actions">
-                <div className="counter" aria-label="待办统计">
-                  <strong>{openCount}</strong>
-                  <span>未完成</span>
-                  <strong>{completedCount}</strong>
-                  <span>已完成</span>
-                </div>
-                <button
-                  className="completed-filter-action"
-                  type="button"
-                  title={isSearchActive ? "搜索时显示全部完成状态" : undefined}
-                  disabled={isSearchActive}
-                  onClick={() => setShowCompleted((value) => !value)}
-                >
-                  {showCompleted ? <EyeOff size={17} /> : <Eye size={17} />}
-                  <span className="action-label">
-                    {showCompleted ? "隐藏完成" : "显示完成"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  title="撤销上一步操作（Ctrl+Z）"
-                  disabled={!canUndo}
-                  onClick={() => void undoLastAction()}
-                >
-                  <Undo2 size={17} />
-                  <span className="action-label">撤销</span>
-                </button>
-                <div className="header-secondary-actions">
+            ) : (
+              <div className="title-block">
+                <h2>{todoApi ? "创建或打开一个 TodoList" : "连接同步服务器"}</h2>
+                <p>
+                  {todoApi
+                    ? "每个列表都可以在本地或云端保存"
+                    : "填写服务器地址和访问密钥后即可在手机和桌面同步"}
+                </p>
+              </div>
+            )}
+          </div>
+          {activeList ? (
+            <div className="header-actions">
+              <div className="counter" aria-label="待办统计">
+                <strong>{openCount}</strong>
+                <span>未完成</span>
+                <strong>{completedCount}</strong>
+                <span>已完成</span>
+              </div>
+              <button
+                className="completed-filter-action"
+                type="button"
+                title={isSearchActive ? "搜索时显示全部完成状态" : undefined}
+                disabled={isSearchActive}
+                onClick={() => setShowCompleted((value) => !value)}
+              >
+                {showCompleted ? <EyeOff size={17} /> : <Eye size={17} />}
+                <span className="action-label">
+                  {showCompleted ? "隐藏完成" : "显示完成"}
+                </span>
+              </button>
+              <button
+                type="button"
+                title="撤销上一步操作（Ctrl+Z）"
+                disabled={!canUndo}
+                onClick={() => void undoLastAction()}
+              >
+                <Undo2 size={17} />
+                <span className="action-label">撤销</span>
+              </button>
+              <div className="header-secondary-actions">
+                {renderHeaderSecondaryActions()}
+              </div>
+              <details className="header-more-menu" ref={headerMoreMenuRef}>
+                <summary className="icon-button" title="更多操作" aria-label="更多列表操作">
+                  <MoreHorizontal size={19} />
+                </summary>
+                <div className="header-more-popover">
                   {renderHeaderSecondaryActions()}
                 </div>
-                <details className="header-more-menu" ref={headerMoreMenuRef}>
-                  <summary className="icon-button" title="更多操作" aria-label="更多列表操作">
-                    <MoreHorizontal size={19} />
-                  </summary>
-                  <div className="header-more-popover">
-                    {renderHeaderSecondaryActions()}
-                  </div>
-                </details>
-              </div>
-            </>
-          ) : (
-            <div className="title-block">
-              <h2>{todoApi ? "创建或打开一个 TodoList" : "连接同步服务器"}</h2>
-              <p>
-                {todoApi
-                  ? "每个列表都可以在本地或云端保存"
-                  : "填写服务器地址和访问密钥后即可在手机和桌面同步"}
-              </p>
+              </details>
             </div>
-          )}
+          ) : null}
         </header>
 
         <StatusBanner status={status} />
@@ -3317,6 +3602,7 @@ export function App(): ReactElement {
                       isDraggingFamilyMember ? "dragging-family-member" : "",
                       isDragTarget ? "drag-target" : "",
                       isCurrentSearchResult ? "search-current" : "",
+                      revealedTodoMeta?.todoId === todo.id ? "meta-revealed" : "",
                       notificationTargetTodoId === todo.id ? "reminder-target" : "",
                       dueUrgencyClass
                     ]
@@ -3330,6 +3616,14 @@ export function App(): ReactElement {
                           else searchResultElementsRef.current.delete(todo.id);
                         }}
                         className={todoClassName}
+                        onPointerEnter={() => revealTodoMeta(todo.id)}
+                        onPointerLeave={(event) =>
+                          hideTodoMetaWhenInactive(todo.id, event.currentTarget)
+                        }
+                        onFocusCapture={() => revealTodoMeta(todo.id)}
+                        onBlurCapture={(event) =>
+                          hideTodoMetaWhenInactive(todo.id, event.currentTarget)
+                        }
                         draggable={
                           canDragTodos && !isEditing && subtaskDraft?.parentId !== todo.id
                         }
@@ -3440,22 +3734,16 @@ export function App(): ReactElement {
                                     const recurrenceUnit = event.target.value as
                                       | TodoRecurrenceUnit
                                       | "none";
-                                    setEditingTodo({
+                                    const nextEdit: EditingTodoState = {
                                       ...editingTodo,
                                       recurrenceUnit,
-                                      dueDate:
-                                        recurrenceUnit === "week" && !editingTodo.dueDate
-                                          ? getSelectedDateOnOrAfter(
-                                              getTodayDateKey(),
-                                              editingTodo.recurrenceWeekdays
-                                            )
-                                          : editingTodo.dueDate,
                                       recurrenceWeekdaysConfigured:
                                         recurrenceUnit === "week"
                                           ? editingTodo.recurrenceUnit !== "week" ||
                                             editingTodo.recurrenceWeekdaysConfigured
                                           : false
-                                    });
+                                    };
+                                    setEditingTodo(withAutomaticRecurrenceDueDate(nextEdit));
                                   }}
                                 >
                                   <option value="none">不重复</option>
@@ -3474,10 +3762,10 @@ export function App(): ReactElement {
                                     value={editingTodo.recurrenceInterval}
                                     aria-label="重复间隔"
                                     onChange={(event) =>
-                                      setEditingTodo({
+                                      setEditingTodo(withAutomaticRecurrenceDueDate({
                                         ...editingTodo,
                                         recurrenceInterval: Number.parseInt(event.target.value || "1", 10)
-                                      })
+                                      }))
                                     }
                                   />
                                   {formatRecurrenceUnit(editingTodo.recurrenceUnit)}
@@ -3500,19 +3788,11 @@ export function App(): ReactElement {
                                           editingTodo.recurrenceWeekdays,
                                           weekday
                                         );
-                                        setEditingTodo({
+                                        setEditingTodo(withAutomaticRecurrenceDueDate({
                                           ...editingTodo,
                                           recurrenceWeekdays,
-                                          dueDate:
-                                            editingTodo.dueDate ||
-                                            (recurrenceWeekdays.length > 0
-                                              ? getSelectedDateOnOrAfter(
-                                                  getTodayDateKey(),
-                                                  recurrenceWeekdays
-                                                )
-                                              : ""),
                                           recurrenceWeekdaysConfigured: true
-                                        });
+                                        }));
                                       }}
                                     >
                                       {formatWeekdayShort(weekday)}
@@ -3521,13 +3801,54 @@ export function App(): ReactElement {
                                 })}
                               </div>
                             ) : null}
+                            {editingTodo.recurrenceUnit === "month" ? (
+                              <label className="monthday-selector">
+                                每月第
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="31"
+                                  value={editingTodo.recurrenceDayOfMonth}
+                                  aria-label="每月截止日期"
+                                  onChange={(event) =>
+                                    setEditingTodo(withAutomaticRecurrenceDueDate({
+                                      ...editingTodo,
+                                      recurrenceDayOfMonth: Number.parseInt(
+                                        event.target.value || "1",
+                                        10
+                                      )
+                                    }))
+                                  }
+                                />
+                                日
+                              </label>
+                            ) : null}
                             <div className="todo-edit-reminder">
+                              <label className="deadline-time-control">
+                                <CalendarDays size={15} />
+                                截止
+                                <input
+                                  type="time"
+                                  value={editingTodo.dueTime}
+                                  aria-label="截止时间"
+                                  disabled={
+                                    editingTodo.recurrenceUnit === "none" && !editingTodo.dueDate
+                                  }
+                                  onChange={(event) =>
+                                    setEditingTodo(withAutomaticRecurrenceDueDate({
+                                      ...editingTodo,
+                                      dueTime: event.target.value
+                                    }))
+                                  }
+                                />
+                              </label>
                               <label className="reminder-toggle">
                                 <Bell size={15} />
                                 <input
                                   type="checkbox"
                                   checked={editingTodo.reminderEnabled}
-                                  aria-label="启用截止时间"
+                                  aria-label="启用到期提醒"
+                                  disabled={!editingTodo.dueDate}
                                   onChange={(event) =>
                                     setEditingTodo({
                                       ...editingTodo,
@@ -3535,42 +3856,36 @@ export function App(): ReactElement {
                                     })
                                   }
                                 />
-                                截止时间
+                                到期提醒
                               </label>
-                              {editingTodo.reminderEnabled ? (
-                                <div className="reminder-controls">
-                                  <input
-                                    type="time"
-                                    value={editingTodo.reminderTime}
-                                    aria-label="截止时间"
-                                    onChange={(event) =>
-                                      setEditingTodo({
-                                        ...editingTodo,
-                                        reminderTime: event.target.value
-                                      })
-                                    }
-                                  />
-                                </div>
-                              ) : null}
                             </div>
                             <div className="todo-edit-actions">
-                              <label className="due-date-field">
-                                <input
-                                  type="date"
-                                  value={editingTodo.dueDate}
-                                  onChange={(event) => {
-                                    const dueDate = event.target.value;
-                                    setEditingTodo({
-                                      ...editingTodo,
-                                      dueDate,
-                                      reminderEnabled: dueDate
-                                        ? editingTodo.reminderEnabled
-                                        : false
-                                    });
-                                  }}
-                                  aria-label="截止日期"
-                                />
-                              </label>
+                              {editingTodo.recurrenceUnit === "none" ? (
+                                <label className="due-date-field">
+                                  <input
+                                    type="date"
+                                    value={editingTodo.dueDate}
+                                    onChange={(event) => {
+                                      const dueDate = event.target.value;
+                                      setEditingTodo({
+                                        ...editingTodo,
+                                        dueDate,
+                                        reminderEnabled: dueDate
+                                          ? editingTodo.reminderEnabled
+                                          : false
+                                      });
+                                    }}
+                                    aria-label="截止日期"
+                                  />
+                                </label>
+                              ) : (
+                                <div className="recurrence-due-preview" aria-live="polite">
+                                  <CalendarDays size={15} />
+                                  {editingTodo.dueDate
+                                    ? `下次截止：${formatTodoDate(editingTodo.dueDate)} ${editingTodo.dueTime}`
+                                    : "请选择有效的周期规则"}
+                                </div>
+                              )}
                               <button type="button" onClick={() => void saveTodoEdit(todo, editingTodo)}>
                                 <Check size={16} />保存
                               </button>
@@ -3627,13 +3942,20 @@ export function App(): ReactElement {
                             {dueDatePresentation.state !== "none" ? (
                               <span
                                 className={`todo-due-date due-${dueDatePresentation.state}`}
-                                title={`截止日期：${todo.dueDate}`}
+                                title={`截止：${todo.dueDate}${todo.dueTime ? ` ${todo.dueTime}` : ""}`}
                               >
                                 <CalendarDays aria-hidden="true" size={13} />
                                 {dueDatePresentation.label}
                               </span>
                             ) : null}
-                            <div className="todo-meta-row">
+                            <div
+                              className="todo-meta-row"
+                              style={
+                                revealedTodoMeta?.todoId === todo.id
+                                  ? { transform: `translateY(${revealedTodoMeta.offsetY}px)` }
+                                  : undefined
+                              }
+                            >
                               {todo.completedAt ? (
                                 <span><Check size={13} />完成 {formatTodoDate(todo.completedAt)}</span>
                               ) : !todo.dueDate && todo.createdAt ? (
@@ -3642,8 +3964,13 @@ export function App(): ReactElement {
                               {todo.recurrence ? (
                                 <span><RefreshCw size={13} />{formatTodoRecurrence(todo.recurrence)}</span>
                               ) : null}
-                              {todo.reminder ? (
+                              {todo.dueTime ? (
+                                <span><Clock3 size={13} />截止 {todo.dueTime}</span>
+                              ) : todo.reminder ? (
                                 <span><Bell size={13} />{formatTodoReminder(todo.reminder)}</span>
+                              ) : null}
+                              {todo.dueTime && todo.reminder ? (
+                                <span><Bell size={13} />到期提醒</span>
                               ) : null}
                               {!todo.parentId &&
                               subtaskGroupExpanded &&
@@ -3958,6 +4285,9 @@ function formatRecurrenceUnit(unit: TodoRecurrenceUnit): string {
 
 function formatTodoRecurrence(recurrence: NonNullable<TodoItem["recurrence"]>): string {
   const interval = `每 ${recurrence.interval} ${formatRecurrenceUnit(recurrence.unit)}`;
+  if (recurrence.unit === "month" && recurrence.dayOfMonth) {
+    return `${interval} · 第 ${recurrence.dayOfMonth} 日`;
+  }
   if (!recurrence.weekdays?.length) return interval;
   return `${interval} · ${recurrence.weekdays
     .map((weekday) => `周${formatWeekdayShort(weekday)}`)
@@ -3974,6 +4304,7 @@ function isSameRecurrence(
       next &&
       current.unit === next.unit &&
       current.interval === next.interval &&
+      current.dayOfMonth === next.dayOfMonth &&
       current.timeZone === next.timeZone &&
       isSameNumberArray(current.weekdays, next.weekdays) &&
       isSameStringArray(current.skippedDates, next.skippedDates)
@@ -4027,22 +4358,46 @@ function getIsoWeekday(date: string): TodoWeekday {
   return TODO_WEEKDAYS.includes(weekday as TodoWeekday) ? (weekday as TodoWeekday) : 1;
 }
 
-function getSelectedDateOnOrAfter(date: string, weekdays: TodoWeekday[]): string {
-  const candidate = new Date(`${date}T12:00:00`);
-  for (let offset = 0; offset < 7; offset += 1) {
-    if (weekdays.includes(getIsoWeekday(formatDateInputValue(candidate)))) {
-      return formatDateInputValue(candidate);
-    }
-    candidate.setDate(candidate.getDate() + 1);
+function createRecurrenceFromEdit(
+  edit: EditingTodoState,
+  current?: TodoRecurrence
+): TodoRecurrence | null {
+  if (edit.recurrenceUnit === "none") return null;
+  if (edit.recurrenceUnit === "week") {
+    return {
+      unit: "week",
+      interval: edit.recurrenceInterval,
+      weekdays: [...edit.recurrenceWeekdays].sort((left, right) => left - right),
+      timeZone: getCurrentTimeZone(),
+      ...(current?.skippedDates ? { skippedDates: [...current.skippedDates] } : {})
+    };
   }
-  return date;
+  if (edit.recurrenceUnit === "month") {
+    return {
+      unit: "month",
+      interval: edit.recurrenceInterval,
+      dayOfMonth: edit.recurrenceDayOfMonth
+    };
+  }
+  return { unit: "day", interval: edit.recurrenceInterval };
 }
 
-function formatDateInputValue(date: Date): string {
-  const year = date.getFullYear();
-  const month = `${date.getMonth() + 1}`.padStart(2, "0");
-  const day = `${date.getDate()}`.padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function withAutomaticRecurrenceDueDate(edit: EditingTodoState): EditingTodoState {
+  const recurrence = createRecurrenceFromEdit(edit);
+  if (!recurrence) return edit;
+  try {
+    return {
+      ...edit,
+      dueDate: calculateFirstRecurrenceDate(new Date(), recurrence, edit.dueTime)
+    };
+  } catch {
+    return { ...edit, dueDate: "" };
+  }
+}
+
+function getDayOfMonth(date: string): number {
+  const day = Number.parseInt(date.slice(8, 10), 10);
+  return Number.isInteger(day) && day >= 1 && day <= 31 ? day : 1;
 }
 
 function getCurrentTimeZone(): string {

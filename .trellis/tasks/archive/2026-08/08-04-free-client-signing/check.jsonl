@@ -1,0 +1,6 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Required quality gates"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Packaging and artifact checks"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify every signing boundary fails closed"}
+{"file": ".trellis/tasks/08-04-free-client-signing/prd.md", "reason": "Acceptance criteria and secret handling contract"}

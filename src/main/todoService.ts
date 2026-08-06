@@ -8,6 +8,7 @@ import {
   type DeleteTodoRequest,
   type ExportMarkdownResponse,
   type MoveTodoRequest,
+  type RenameTodoListRequest,
   type ReorderTodoRequest,
   type SaveMarkdownToLocalRequest,
   type SaveTodoReviewRequest,
@@ -110,6 +111,9 @@ export async function addTodo(request: AddTodoRequest): Promise<TodoListDocument
   if (request.dueDate) {
     metadata.dueDate = request.dueDate;
   }
+  if (request.dueTime) {
+    metadata.dueTime = request.dueTime;
+  }
   if (request.recurrence) {
     metadata.recurrence = request.recurrence;
   }
@@ -131,6 +135,19 @@ export async function addTodo(request: AddTodoRequest): Promise<TodoListDocument
   );
   const updatedSummary = await touchSummary(summary);
   return readDocument(updatedSummary, todos);
+}
+
+export async function renameTodoList(
+  request: RenameTodoListRequest
+): Promise<TodoListDocument> {
+  const summary = await requireList(request.listId);
+  const updatedSummary: TodoListSummary = {
+    ...summary,
+    name: normalizeListName(request.name),
+    updatedAt: new Date().toISOString()
+  };
+  await upsertList(getRegistryPath(), updatedSummary);
+  return readDocument(updatedSummary);
 }
 
 export async function toggleTodo(request: ToggleTodoRequest): Promise<TodoListDocument> {
@@ -157,7 +174,8 @@ export async function updateTodo(request: UpdateTodoRequest): Promise<TodoListDo
     request.dueDate,
     request.recurrence,
     request.reminder,
-    request.recurrenceSeries
+    request.recurrenceSeries,
+    request.dueTime
   );
   const updatedSummary = await touchSummary(summary);
   return readDocument(updatedSummary, todos);

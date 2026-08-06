@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  calculateFirstRecurrenceDate,
   calculateScheduledRecurrenceDates,
   calculateNextRecurrenceDate,
   createScheduledRecurrenceKey,
@@ -31,6 +32,56 @@ describe("recurrence", () => {
     ).toBe("2026-02-28");
   });
 
+  it("restores the requested monthly day after a short month", () => {
+    const recurrence = { unit: "month" as const, interval: 1, dayOfMonth: 31 };
+
+    expect(
+      calculateNextRecurrenceDate(
+        "2026-01-31",
+        "2026-01-31T08:00:00+08:00",
+        recurrence
+      )
+    ).toBe("2026-02-28");
+    expect(
+      calculateNextRecurrenceDate(
+        "2026-02-28",
+        "2026-02-28T08:00:00+08:00",
+        recurrence
+      )
+    ).toBe("2026-03-31");
+  });
+
+  it("derives the first daily deadline from whether today's time has passed", () => {
+    const recurrence = { unit: "day" as const, interval: 1 };
+
+    expect(calculateFirstRecurrenceDate(new Date(2026, 6, 15, 8, 30), recurrence, "09:00"))
+      .toBe("2026-07-15");
+    expect(calculateFirstRecurrenceDate(new Date(2026, 6, 15, 9, 30), recurrence, "09:00"))
+      .toBe("2026-07-16");
+  });
+
+  it("derives the nearest selected weekly deadline without a manual date", () => {
+    const recurrence = {
+      unit: "week" as const,
+      interval: 1,
+      weekdays: [3, 5] as (3 | 5)[]
+    };
+
+    expect(calculateFirstRecurrenceDate(new Date(2026, 6, 15, 8, 30), recurrence, "09:00"))
+      .toBe("2026-07-15");
+    expect(calculateFirstRecurrenceDate(new Date(2026, 6, 15, 9, 30), recurrence, "09:00"))
+      .toBe("2026-07-17");
+  });
+
+  it("derives monthly deadlines using the last available day", () => {
+    const recurrence = { unit: "month" as const, interval: 1, dayOfMonth: 31 };
+
+    expect(calculateFirstRecurrenceDate(new Date(2026, 1, 1, 8, 30), recurrence, "09:00"))
+      .toBe("2026-02-28");
+    expect(calculateFirstRecurrenceDate(new Date(2026, 1, 28, 9, 30), recurrence, "09:00"))
+      .toBe("2026-03-31");
+  });
+
   it("keeps the local calendar date in generated completion timestamps", () => {
     const completedAt = createLocalCompletionTimestamp(new Date(2026, 6, 15, 0, 30));
 
@@ -46,6 +97,20 @@ describe("recurrence", () => {
       unit: "week",
       interval: 2
     });
+  });
+
+  it("normalizes monthly days and rejects them on other units", () => {
+    expect(normalizeTodoRecurrence({ unit: "month", interval: 1, dayOfMonth: 31 })).toEqual({
+      unit: "month",
+      interval: 1,
+      dayOfMonth: 31
+    });
+    expect(
+      normalizeTodoRecurrence({ unit: "month", interval: 1, dayOfMonth: 32 })
+    ).toBeUndefined();
+    expect(
+      normalizeTodoRecurrence({ unit: "day", interval: 1, dayOfMonth: 1 })
+    ).toBeUndefined();
   });
 
   it("normalizes weekly weekday sets and rejects invalid combinations", () => {

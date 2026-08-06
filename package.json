@@ -1,6 +1,6 @@
 {
   "name": "markdown-todolist",
-  "version": "0.8.3",
+  "version": "0.8.6",
   "description": "A local Markdown-backed TodoList app.",
   "main": "./out/main/index.js",
   "private": true,
@@ -14,12 +14,18 @@
     "build:pwa": "npm run typecheck && npm run web:build && npm run server:build",
     "android:sync": "capacitor sync android",
     "android:build": "node scripts/build-android.cjs",
+    "android:dist:signed": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-android-signed.ps1",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.server.json",
     "test": "vitest run",
     "lint": "eslint .",
     "icons:generate": "node scripts/run-with-electron-env.cjs electron scripts/generate-app-icons.cjs",
+    "signing:setup": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/setup-signing.ps1",
+    "signing:show-recovery": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/show-signing-recovery.ps1",
+    "signing:trust-windows": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/trust-windows-publisher.ps1",
+    "signing:verify": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-signatures.ps1",
     "package": "npm run icons:generate && npm run build && node scripts/run-with-electron-env.cjs electron-builder --dir",
-    "dist": "npm run icons:generate && npm run build && node scripts/run-with-electron-env.cjs electron-builder"
+    "dist": "npm run icons:generate && npm run build && node scripts/run-with-electron-env.cjs electron-builder",
+    "dist:signed": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-signed.ps1"
   },
   "build": {
     "appId": "local.markdown-todolist",

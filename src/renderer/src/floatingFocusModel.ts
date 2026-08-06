@@ -37,6 +37,7 @@ export function createFloatingTodoProjection(
     priority: todo.priority,
     subtodos: collectIncompleteDescendants(todos, todo.id),
     ...(todo.dueDate ? { dueDate: todo.dueDate } : {}),
+    ...(todo.dueTime ? { dueTime: todo.dueTime } : {}),
     ...(todo.reminder ? { reminder: { ...todo.reminder } } : {})
   };
 }
@@ -139,6 +140,7 @@ function collectIncompleteDescendants(
           text: child.text,
           depth,
           ...(child.dueDate ? { dueDate: child.dueDate } : {}),
+          ...(child.dueTime ? { dueTime: child.dueTime } : {}),
           ...(child.reminder ? { reminder: { ...child.reminder } } : {})
         });
       }

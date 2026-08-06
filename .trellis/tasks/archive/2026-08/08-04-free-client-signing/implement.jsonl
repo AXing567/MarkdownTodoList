@@ -1,0 +1,10 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Build scripts must preserve required checks and Electron environment handling"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Windows packaging, icon, and artifact validation contract"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "PowerShell, Electron Builder, Gradle, and artifact boundary validation"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Shared signing configuration and verification helpers"}
+{"file": "package.json", "reason": "Existing package scripts and Electron Builder configuration"}
+{"file": "scripts/build-android.cjs", "reason": "Existing platform-safe Gradle launcher"}
+{"file": "android/app/build.gradle", "reason": "Android release signing and version contract"}

@@ -1,0 +1,64 @@
+{
+  "id": "08-06-auto-recurrence-deadline",
+  "name": "08-06-auto-recurrence-deadline",
+  "title": "Automatic recurring deadlines",
+  "description": "Derive recurring due dates automatically for daily, weekly, and monthly rules while preserving reminders, synchronization, and single-active-occurrence behavior.",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "scope": "shared recurrence, renderer editing and reminders, Markdown persistence, remote synchronization, Android notifications",
+  "package": null,
+  "priority": "P1",
+  "creator": "codex-agent",
+  "assignee": "codex-agent",
+  "createdAt": "2026-08-06",
+  "completedAt": "2026-08-06",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "current_phase": 6,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "src/shared/recurrence.ts",
+    "src/shared/todoTypes.ts",
+    "src/shared/syncModel.ts",
+    "src/renderer/src/App.tsx",
+    "src/renderer/src/reminderScheduler.ts",
+    "src/renderer/src/remoteTodoApi.ts",
+    "src/main/markdownTodo.ts",
+    "src/main/todoService.ts",
+    "src/server/index.ts",
+    "docs/sync-server.md"
+  ],
+  "notes": "Implementation, specs, automated tests, isolated desktop/mobile verification, signed clients, user validation, and the protected protocol-9 Todo VPS deployment are complete for v0.8.6.",
+  "meta": {}
+}

@@ -93,6 +93,20 @@ describe("dateReview", () => {
     ).toMatchObject({ state: "overdue", label: "今天 09:00 截止 · 已逾期 2 小时" });
   });
 
+  it("keeps the same-day countdown when system notifications are disabled", () => {
+    expect(
+      getTodoDueDatePresentation(
+        {
+          completed: false,
+          dueDate: "2026-07-27",
+          dueTime: "09:00"
+        },
+        "2026-07-27",
+        new Date(2026, 6, 27, 8, 30)
+      )
+    ).toMatchObject({ state: "today", label: "今天 09:00 截止 · 剩余 30 分钟" });
+  });
+
   it("does not show a deadline countdown after the todo is completed", () => {
     expect(
       getTodoDueDatePresentation(

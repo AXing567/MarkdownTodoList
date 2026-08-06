@@ -495,7 +495,7 @@ export function FloatingFocusApp(): ReactElement {
 }
 
 function getFloatingDueDatePresentation(
-  todo: Pick<FloatingTodoProjection, "dueDate" | "reminder">,
+  todo: Pick<FloatingTodoProjection, "dueDate" | "dueTime" | "reminder">,
   todayDateKey: string,
   currentTime: Date
 ) {
@@ -503,6 +503,7 @@ function getFloatingDueDatePresentation(
     {
       completed: false,
       ...(todo.dueDate ? { dueDate: todo.dueDate } : {}),
+      ...(todo.dueTime ? { dueTime: todo.dueTime } : {}),
       ...(todo.reminder ? { reminder: todo.reminder } : {})
     },
     todayDateKey,

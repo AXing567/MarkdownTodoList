@@ -1,5 +1,27 @@
 apply plugin: 'com.android.application'
 
+def releaseSigningValues = [
+    keystorePath: System.getenv('MARKDOWN_TODOLIST_ANDROID_KEYSTORE'),
+    storePassword: System.getenv('MARKDOWN_TODOLIST_ANDROID_STORE_PASSWORD'),
+    keyAlias: System.getenv('MARKDOWN_TODOLIST_ANDROID_KEY_ALIAS'),
+    keyPassword: System.getenv('MARKDOWN_TODOLIST_ANDROID_KEY_PASSWORD')
+]
+def requestedReleaseBuild = gradle.startParameter.taskNames.any {
+    it.toLowerCase().contains('release')
+}
+def missingReleaseSigningValues = releaseSigningValues.findAll {
+    !it.value || it.value.trim().isEmpty()
+}.keySet()
+
+if (requestedReleaseBuild && !missingReleaseSigningValues.isEmpty()) {
+    throw new GradleException(
+        "Android release signing is incomplete. Missing: ${missingReleaseSigningValues.join(', ')}"
+    )
+}
+if (requestedReleaseBuild && !file(releaseSigningValues.keystorePath).isFile()) {
+    throw new GradleException('Android release keystore does not exist at the configured path.')
+}
+
 android {
     namespace = "local.markdown.todolist"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +29,8 @@ android {
         applicationId "local.markdown.todolist"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 20
-        versionName "0.8.3"
+        versionCode 23
+        versionName "0.8.6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,10 +38,23 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (missingReleaseSigningValues.isEmpty()) {
+            release {
+                storeFile file(releaseSigningValues.keystorePath)
+                storePassword releaseSigningValues.storePassword
+                keyAlias releaseSigningValues.keyAlias
+                keyPassword releaseSigningValues.keyPassword
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (missingReleaseSigningValues.isEmpty()) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }
