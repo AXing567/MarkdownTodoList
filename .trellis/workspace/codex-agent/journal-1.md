@@ -223,3 +223,36 @@ Released v0.8.3 with the Windows floating focus queue, independent priority scro
 ### Next Steps
 
 - None - task complete
+
+
+## Session 7: Release v0.8.6 signed clients and recurring deadlines
+
+**Date**: 2026-08-06
+**Task**: Release v0.8.6 signed clients and recurring deadlines
+**Branch**: `main`
+
+### Summary
+
+Released v0.8.6 with automatic recurring deadlines, list rename and sidebar refinements, resilient todo-row metadata layout, free Windows and Android signing, protocol-9 sync support, verified signed artifacts, protected VPS deployment, and GitHub Release publication.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `084b556` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

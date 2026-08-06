@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 6
-- **Last Active**: 2026-08-04
+- **Total Sessions**: 7
+- **Last Active**: 2026-08-06
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~225 | Active |
+| `journal-1.md` | ~258 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 7 | 2026-08-06 | Release v0.8.6 signed clients and recurring deadlines | `084b556` | `main` |
 | 6 | 2026-08-04 | Release v0.8.3 desktop focus and deadlines | `6f742da` | `main` |
 | 5 | 2026-07-29 | Release 0.8.1 desktop elegance refresh | `945177e`, `1afb855` | `main` |
 | 4 | 2026-07-28 | Release v0.8.0 reviews and due-date visibility | `97765f0`, `ae642b7`, `48fe116` | `main` |
