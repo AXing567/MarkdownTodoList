@@ -26,14 +26,23 @@ async function main() {
     assert(snapshot.lists.length === 1, "Expected one synthetic list after replay");
     assert(snapshot.lists[0].todos.length === 1, "Response-loss replay created a duplicate todo");
     assert(snapshot.ruleReviews.length === 1, "Response-loss replay duplicated the rule review");
-    assert(capabilities.protocolVersion === 9, "Expected sync protocol 9");
+    assert(capabilities.protocolVersion === 10, "Expected sync protocol 10");
     assert(capabilities.features.ruleBasedReviews === true, "Rule reviews were not advertised");
     assert(capabilities.features.listRename === true, "List rename was not advertised");
     assert(
       capabilities.features.automaticRecurrenceDeadlines === true,
       "Automatic recurrence deadlines were not advertised"
     );
+    assert(
+      capabilities.features.codexTaskWorkflow === true,
+      "Codex task workflow was not advertised"
+    );
     assert(snapshot.lists[0].name === "Renamed verification", "List rename was not persisted");
+    assert(snapshot.lists[0].codexProjects.length === 1, "Codex project was not persisted");
+    assert(
+      snapshot.lists[0].todos[0].codex.status === "queued",
+      "Codex delegation was not persisted"
+    );
 
     const conflict = structuredClone(operations[1]);
     conflict.payload.text = "Conflicting payload";
@@ -47,7 +56,7 @@ async function main() {
     const storeFile = JSON.parse(await readFile(dataPath, "utf8"));
     assert(storeFile.operationReceipts.length === operations.length, "Receipts were not persisted");
     process.stdout.write(
-      "Isolated sync verification passed: restart replay kept one todo and one rule review.\n"
+      "Isolated sync verification passed: restart replay kept one todo, one review, and one Codex delegation.\n"
     );
   } finally {
     if (server) await stopServer(server);
@@ -106,6 +115,39 @@ function createOperations() {
         },
         ruleVersion: 1,
         generatedAt: createdAt
+      }
+    },
+    {
+      id: "verify-op-save-codex-project",
+      type: "saveCodexProject",
+      createdAt,
+      payload: {
+        listId: "verify-list",
+        project: {
+          id: "verify-project",
+          name: "Verification project",
+          repository: "example/verification",
+          createdAt,
+          updatedAt: createdAt
+        }
+      }
+    },
+    {
+      id: "verify-op-delegate-codex-task",
+      type: "transitionCodexTask",
+      createdAt,
+      payload: {
+        listId: "verify-list",
+        todoId: "verify-todo",
+        transition: {
+          action: "delegate",
+          idempotencyKey: "verify-op-delegate-codex-task",
+          expectedRevision: 0,
+          at: createdAt,
+          taskId: "verify-task",
+          projectId: "verify-project",
+          acceptanceCriteria: ["Synthetic verification passes"]
+        }
       }
     }
   ];

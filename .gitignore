@@ -22,6 +22,7 @@ data/todolists/*.md
 data/*sync-server*.json
 .codex/todo-runs/
 .plugin-build/
+.workbuddy/
 plugins/markdown-todolist/assets/icon.png
 plugins/markdown-todolist/mcp/server.mjs
 plugins/markdown-todolist/ui/dashboard.html
