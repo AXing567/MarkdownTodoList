@@ -20,6 +20,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | Filled |
 | [Client Release Signing](./release-signing.md) | Windows and Android signing, secrets, and artifact verification | Filled |
+| [Codex Task Workflow](./codex-task-workflow.md) | Project-scoped state machine, sync protocol, MCP boundary, and verification | Filled |
 
 ---
 

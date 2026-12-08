@@ -419,7 +419,9 @@ Android location: app-private `Directory.Data/Markdown TodoList Backup/`.
 * Finish mirror selection before the first mirror write. Browser storage remains
   synchronous and authoritative when it has a newer snapshot version; a newer
   mirror restores both snapshot and pending operations when browser state is
-  missing or older.
+  missing or older only if its pending queue contains every current browser
+  operation with the same ID and payload. A higher snapshot version must never
+  erase an operation that has not reached the server.
 * Serialize writes and coalesce rapid state changes. Before replacing `latest`,
   write its last validated content to `previous`. Every persisted sync-state
   change schedules a mirror update, and an unchanged state is force-refreshed
@@ -441,7 +443,8 @@ Android location: app-private `Directory.Data/Markdown TodoList Backup/`.
 | Both slots are corrupt and current state is empty | Keep both files untouched and report an error |
 | Both slots are corrupt and current state is non-empty | Write a validated replacement without blocking sync |
 | Browser snapshot version is higher | Keep browser state and refresh the older mirror |
-| Mirror snapshot version is higher | Restore snapshot plus pending operations before the first mirror write |
+| Mirror snapshot version is higher and its pending queue is a current-operation superset | Restore snapshot plus pending operations before the first mirror write |
+| Mirror snapshot version is higher but drops or changes a browser pending operation | Keep browser state and its complete pending queue |
 | File write fails | Keep local/remote state usable and expose `localMirrorError` |
 | API is disposed | Cancel the 24-hour refresh timer and emit no later status changes |
 
@@ -459,8 +462,9 @@ Android location: app-private `Directory.Data/Markdown TodoList Backup/`.
   rejection, previous fallback, version/empty guards, serialized coalescing,
   unreadable-slot protection, and non-fatal write errors.
 * `src/renderer/src/remoteTodoApi.test.ts`: missing-storage recovery, newer
-  browser-state protection, previous repair with pending operations, write
-  failure isolation, and refresh-timer disposal.
+  browser-state protection, newer-mirror pending-superset validation, previous
+  repair with pending operations, write failure isolation, and refresh-timer
+  disposal.
 * `src/main/localMirrorFiles.test.ts`: exact two-slot paths, previous rotation,
   atomic replacement cleanup, size/shape validation, and credential rejection.
 * Manual desktop and Android checks must confirm the documented locations,

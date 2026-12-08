@@ -1,0 +1,17 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend development guide"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Markdown, sync persistence, idempotency, and migration contracts"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Expected validation failures and IPC error serialization"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Backend mutation and test requirements"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Workspace UI, responsive layout, and accessible controls"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Source-of-truth and device-local versus synchronized state"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Strict shared types and capability negotiation"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Renderer boundaries and release checks"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "End-to-end contract and independent deployment checks"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing operations, normalizers, and UI patterns"}
+{"file": "src/shared/todoTypes.ts", "reason": "Shared Todo, API, operation, snapshot, and capability contracts"}
+{"file": "src/shared/markdownFormat.ts", "reason": "Canonical Markdown metadata and record round trips"}
+{"file": "src/shared/syncModel.ts", "reason": "Server/client shared idempotent mutation reducer"}
+{"file": "src/renderer/src/remoteTodoApi.ts", "reason": "Capability gates, durable offline queue, and response validation"}
+{"file": "src/server/store.ts", "reason": "Serialized persistence and operation receipt fingerprints"}

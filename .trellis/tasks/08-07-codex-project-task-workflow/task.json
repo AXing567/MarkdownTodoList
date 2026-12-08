@@ -1,0 +1,53 @@
+{
+  "id": "codex-project-task-workflow",
+  "name": "codex-project-task-workflow",
+  "title": "Codex project task workflow",
+  "description": "Add an opt-in, project-scoped workflow where Codex claims one task, implements and self-checks it, then submits durable evidence for human verification.",
+  "status": "completed",
+  "dev_type": "fullstack",
+  "scope": "shared workflow contracts, Markdown persistence, sync protocol, desktop/mobile UI, MCP tools, Codex skill, and local project authorization",
+  "package": null,
+  "priority": "P1",
+  "creator": "codex-agent",
+  "assignee": "codex-agent",
+  "createdAt": "2026-08-07",
+  "completedAt": "2026-12-08",
+  "branch": "codex/codex-project-workflow",
+  "base_branch": "main",
+  "worktree_path": null,
+  "current_phase": 6,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "Implementation, independent review, packaging and deployment are complete. Lint, typecheck, 350 tests, production build, and isolated protocol-10 sync verification pass. Windows portable and signed Android release artifacts were rebuilt from this tree on 2026-12-08, and the sync server was deployed to the private VPS behind an HTTPS reverse proxy with WebSocket support.",
+  "meta": {}
+}

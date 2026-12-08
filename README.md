@@ -67,6 +67,28 @@ Markdown TodoList 既可以把本地 Markdown 文件作为数据源，也可以�
 - **AI 复盘**：按单个 TodoList 和日期范围生成建议，支持自定义提示词与历史记录
 - 数据复盘与 AI 复盘相互独立，AI 不是基础统计功能的前置条件
 
+### Codex 项目协作
+
+- 只有明确绑定项目并手动授权的待办才会进入本机 Codex 队列，普通待办默认不可见
+- Windows 客户端可直接点击“运行下一项”；首次只需为项目选择一次本机 Git 仓库
+- 项目、队列、执行记录、代码核验与反馈全部保存在 Windows 本机，不要求 VPS 支持 Codex 协议，断网也能运行
+- 每项任务自动使用独立 Git worktree 和 `codex/todo-*` 分支，不改动正在使用的主工作区
+- Codex 每次只处理一项，使用本地租约与版本校验避免重复执行，并停在待核验状态
+- 自检结果、分支、提交、改动文件和检查摘要只进入本机“待核验”状态
+- 待核验页可直接查看本机 Git Diff，并按代码行添加、删除多条批注
+- 退回时会汇总总体反馈与全部代码批注；下一次运行自动继续处理上一轮反馈
+- 用户批准时先安全合并代码，再通过普通待办同步链路完成原待办；退回则保留任务分支和独立工作区
+- Android 继续管理普通待办，不承载本机 Codex 队列；stdio MCP 与 `$todo-work-next` 仅作为旧版高级兼容入口
+- 配置与安全边界见 [Codex 项目任务文档](docs/codex-workflow.md)
+
+### Codex 个人插件
+
+- 可在 Codex 对话中打开内嵌的“待办 / 复盘 / Codex”面板，也可以直接让 Codex 搜索、新增、编辑、移动或完成待办
+- 插件覆盖子待办、优先级、排序、截止时间、当天提醒、周期规则、规则复盘、AI 复盘记录、同步诊断、备份和本机 Codex 队列
+- 数据仍由正在运行的 Windows 客户端统一读写；客户端可最小化，插件不需要 VPS，也不会直接读取 Markdown、凭据、备份文件或 `codex-runner.json`
+- 删除列表、删除待办、恢复备份、停止运行和核验操作会保留明确确认边界；系统通知、悬浮窗和设置页仍在客户端中完成
+- 本地开发安装与故障排查见 [Codex 项目任务文档](docs/codex-workflow.md#personal-codex-plugin)
+
 ### 同步与恢复
 
 - Windows 与 Android 连接同一个自托管同步服务
@@ -111,6 +133,8 @@ Android 是当前完整的系统通知平台。提醒由手机本地调度，VPS
 ## 数据与隐私
 
 - 本地模式的数据保存在你选择或由应用托管的 Markdown 文件中。
+- 未授权的普通待办不会通过 Codex MCP 工具返回。
+- Codex 项目、队列、核验记录、仓库绝对路径、独立工作区和完整执行日志只保存在 Windows 本机，不进入 Markdown、同步快照或 VPS 备份。
 - 同步模式的数据保存在你的私有服务器中，客户端保留不含凭据的恢复镜像。
 - 本地镜像不会保存服务器访问密钥、AI API Key、密码或令牌。
 - AI API Key 只保存在当前设备的客户端环境中，不会写入复盘记录或同步快照。
@@ -170,6 +194,9 @@ npm run signing:verify
 
 # PWA 静态文件和同步服务
 npm run build:pwa
+
+# Codex 个人插件，同时同步到 %USERPROFILE%\plugins\markdown-todolist
+npm run plugin:build
 ```
 
 同步服务的编译入口是 `out/server/server/index.js`，前端静态文件输出到 `out/renderer/`。
@@ -182,5 +209,5 @@ npm run build:pwa
 
 - Electron、React、Vite、TypeScript
 - Capacitor、Android Local Notifications
-- Node.js、WebSocket
+- Node.js、WebSocket、Model Context Protocol
 - Markdown 与 JSON 文件持久化

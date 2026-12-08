@@ -21,6 +21,7 @@ This directory contains guidelines for frontend development. Fill in each file w
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | Filled |
 | [Type Safety](./type-safety.md) | Type patterns, validation | Filled |
 | [Floating Focus Queue](./floating-focus-queue.md) | Desktop floating-window projection and device-local preferences | Filled |
+| [Codex Workspace](./codex-workspace.md) | Project delegation, status list, evidence, and human verification UI | Filled |
 
 ---
 

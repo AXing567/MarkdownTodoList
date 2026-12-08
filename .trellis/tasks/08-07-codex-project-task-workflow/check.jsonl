@@ -1,0 +1,10 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify executable persistence contract and validation matrix"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify strict cross-layer types and compatibility gates"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify renderer boundary and complete checks"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify every storage, API, UI, and compatibility boundary"}
+{"file": "src/shared/markdownFormat.test.ts", "reason": "Verify ordinary and Codex metadata round trips"}
+{"file": "src/shared/syncModel.test.ts", "reason": "Verify transition, replay, stale revision, and lease behavior"}
+{"file": "src/renderer/src/remoteTodoApi.test.ts", "reason": "Verify capability and offline queue behavior"}
+{"file": "src/server/store.test.ts", "reason": "Verify restart persistence and idempotent receipts"}

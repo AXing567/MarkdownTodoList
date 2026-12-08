@@ -67,6 +67,28 @@ Current stable release: **v0.8.6**.
 - **AI Review** works per TodoList and date range, with a custom prompt and persistent history
 - Data Review and AI Review are independent; AI is not required for deterministic statistics
 
+### Codex Project Collaboration
+
+- Only todos explicitly delegated to a registered project enter the local Codex queue; ordinary todos stay private by default
+- The Windows client can run the next task with one click; each project asks for its local Git repository only once
+- Projects, queues, execution records, code review, and feedback stay on the Windows device; the flow needs no Codex server capability and works offline
+- Every task runs in a dedicated Git worktree and `codex/todo-*` branch without changing the user's main working tree
+- Codex handles one task at a time, with local leases and revision checks preventing duplicate starts, then stops for review
+- Self-check results, branch, commit, changed files, and check summaries enter a device-local pending-verification state
+- Pending verification can inspect the local Git diff and attach or remove multiple line comments
+- Return combines overall feedback with every line comment; the next run automatically receives the previous review
+- Approval safely merges the code before completing the source todo through its ordinary sync path; return keeps the task branch and isolated workspace
+- Android continues to manage ordinary todos and owns no Codex queue; stdio MCP and `$todo-work-next` remain legacy advanced compatibility paths
+- See [Codex project task workflow](docs/codex-workflow.md) for configuration and security boundaries
+
+### Personal Codex Plugin
+
+- Open an embedded Todos / Review / Codex panel inside a Codex conversation, or ask Codex directly to search, create, edit, move, or complete todos
+- The plugin covers nested todos, priority and ordering, deadlines, same-day reminders, recurrence, rule reviews, saved AI reviews, sync diagnostics, backups, and the local Codex queue
+- The running Windows client remains the sole data writer; it may stay minimized, the plugin needs no VPS, and it never reads Markdown, credentials, backup files, or `codex-runner.json` directly
+- List/todo deletion, backup restore, runner stop, and verification actions retain explicit confirmation boundaries; notifications, the floating window, and settings remain client-owned
+- See [Codex project task workflow](docs/codex-workflow.md#personal-codex-plugin) for local development installation and troubleshooting
+
 ### Sync and Recovery
 
 - Windows and Android connect to the same self-hosted sync service
@@ -111,6 +133,8 @@ Your reverse proxy must support WebSocket connections and an idle timeout longer
 ## Data and Privacy
 
 - Local mode stores data in Markdown files selected by you or managed by the app.
+- Ordinary todos that have not been delegated are never returned by the Codex MCP tools.
+- Codex projects, queues, review records, absolute repository paths, isolated worktrees, and full run logs remain on the Windows device and never enter Markdown, synchronized snapshots, or VPS backups.
 - Sync mode stores data on your private server and keeps a credential-free recovery mirror on each client.
 - Local mirrors never contain the server access key, AI API key, password, or token.
 - The AI API key stays in the current device's client environment and is never written into review records or synchronized snapshots.
@@ -170,6 +194,9 @@ npm run signing:verify
 
 # PWA static files and sync server
 npm run build:pwa
+
+# Personal Codex plugin; also syncs to %USERPROFILE%\plugins\markdown-todolist
+npm run plugin:build
 ```
 
 The compiled sync server entry point is `out/server/server/index.js`; renderer assets are written to `out/renderer/`.
@@ -182,5 +209,5 @@ The signing vault defaults to `%USERPROFILE%\Documents\MarkdownTodoList-signing`
 
 - Electron, React, Vite, and TypeScript
 - Capacitor and Android Local Notifications
-- Node.js and WebSocket
+- Node.js, WebSocket, and Model Context Protocol
 - Markdown and JSON file persistence

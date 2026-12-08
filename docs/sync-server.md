@@ -69,10 +69,10 @@ your reverse proxy if you already use one.
 ## API
 
 * `GET /health` does not require authentication and reports the protocol version.
-* `GET /api/capabilities` reports protocol 9 and the `nestedTodos`, `backups`,
+* `GET /api/capabilities` reports protocol 10 and the `nestedTodos`, `backups`,
   `recurringTodos`, `dueDateReminders`, `crossPriorityMoves`, and
   `multiWeekdayRecurrence`, `ruleBasedReviews`, `listRename`, and
-  `automaticRecurrenceDeadlines` feature flags.
+  `automaticRecurrenceDeadlines`, and `codexTaskWorkflow` feature flags.
 * `GET /api/snapshot` requires `Authorization: Bearer <TODO_ACCESS_KEY>`.
 * `POST /api/operations` requires the same authorization header.
   Each operation ID is a durable idempotency key. The server persists an
@@ -90,6 +90,10 @@ your reverse proxy if you already use one.
   structured statistics, a rule version, and a generated timestamp. Clients
   require a confirmed `ruleBasedReviews` capability before queueing this
   operation, so protocol-6 servers cannot silently discard review history.
+  Protocol 10 accepts `saveCodexProject` and `transitionCodexTask`. Codex task
+  transitions carry an expected workflow revision and a stable idempotency key,
+  while active claims also carry a renewable lease. Clients require confirmed
+  `codexTaskWorkflow` support before queueing either operation.
   Protocol 8 adds stable TodoList display-name renaming. Protocol 9 preserves
   recurrence `dayOfMonth` and independent `dueTime` fields so recurring
   deadlines can be derived without a manually selected date and without tying
