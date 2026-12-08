@@ -993,6 +993,114 @@ describe("syncModel", () => {
       })
     ).toThrow(SyncModelError);
   });
+
+  it("persists Codex projects and replays a task transition without duplicating it", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "op-create-codex",
+      type: "createList",
+      createdAt: "2026-08-08T08:00:00.000Z",
+      payload: { listId: "list-codex", name: "Codex project" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "op-add-codex",
+      type: "addTodo",
+      createdAt: "2026-08-08T08:01:00.000Z",
+      payload: {
+        listId: "list-codex",
+        todoId: "todo-codex",
+        priority: "P0",
+        text: "Implement the workflow"
+      }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "op-project-1",
+      type: "saveCodexProject",
+      createdAt: "2026-08-08T08:02:00.000Z",
+      payload: {
+        listId: "list-codex",
+        project: {
+          id: "project-1",
+          name: "Markdown TodoList",
+          repository: "AXing567/MarkdownTodoList",
+          createdAt: "2026-08-08T08:02:00.000Z",
+          updatedAt: "2026-08-08T08:02:00.000Z"
+        }
+      }
+    });
+    const delegate = {
+      id: "op-delegate-1",
+      type: "transitionCodexTask" as const,
+      createdAt: "2026-08-08T08:03:00.000Z",
+      payload: {
+        listId: "list-codex",
+        todoId: "todo-codex",
+        transition: {
+          action: "delegate" as const,
+          idempotencyKey: "op-delegate-1",
+          expectedRevision: 0,
+          at: "2026-08-08T08:03:00.000Z",
+          taskId: "task-1",
+          projectId: "project-1",
+          acceptanceCriteria: ["Tests pass"]
+        }
+      }
+    };
+
+    snapshot = applySyncOperation(snapshot, delegate);
+    const replayed = applySyncOperation(snapshot, delegate);
+
+    expect(replayed.lists[0]?.codexProjects).toHaveLength(1);
+    expect(replayed.lists[0]?.todos[0]?.codex).toEqual(
+      expect.objectContaining({
+        taskId: "task-1",
+        status: "queued",
+        revision: 1,
+        lastTransitionId: "op-delegate-1"
+      })
+    );
+    expect(replayed.lists[0]?.codexRuns).toEqual([]);
+  });
+
+  it("rejects missing Codex projects and stale task revisions", () => {
+    let snapshot = applySyncOperation(createEmptySnapshot(), {
+      id: "op-create-codex-errors",
+      type: "createList",
+      createdAt: "2026-08-08T08:00:00.000Z",
+      payload: { listId: "list-codex", name: "Codex project" }
+    });
+    snapshot = applySyncOperation(snapshot, {
+      id: "op-add-codex-errors",
+      type: "addTodo",
+      createdAt: "2026-08-08T08:01:00.000Z",
+      payload: {
+        listId: "list-codex",
+        todoId: "todo-codex",
+        priority: "P0",
+        text: "Implement the workflow"
+      }
+    });
+
+    expect(() =>
+      applySyncOperation(snapshot, {
+        id: "op-delegate-missing-project",
+        type: "transitionCodexTask",
+        createdAt: "2026-08-08T08:02:00.000Z",
+        payload: {
+          listId: "list-codex",
+          todoId: "todo-codex",
+          transition: {
+            action: "delegate",
+            idempotencyKey: "op-delegate-missing-project",
+            expectedRevision: 0,
+            at: "2026-08-08T08:02:00.000Z",
+            taskId: "task-1",
+            projectId: "missing",
+            acceptanceCriteria: ["Tests pass"]
+          }
+        }
+      })
+    ).toThrowError(expect.objectContaining({ code: "INVALID_CODEX_TRANSITION" }));
+  });
 });
 
 function createRuleReviewPayload(content: string, generatedAt: string) {

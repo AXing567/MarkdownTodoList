@@ -13,6 +13,6 @@
     "rootDir": "src",
     "sourceMap": false
   },
-  "include": ["src/server/**/*.ts", "src/shared/**/*.ts"],
+  "include": ["src/server/**/*.ts", "src/mcp/**/*.ts", "src/shared/**/*.ts"],
   "exclude": ["src/**/*.test.ts"]
 }

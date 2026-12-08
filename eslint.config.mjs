@@ -12,8 +12,12 @@ export default tseslint.config(
       ".claude/worktrees",
       ".codex/worktrees",
       ".trellis/worktrees",
+      ".plugin-build",
       "android/app/build",
-      "android/app/src/main/assets/public"
+      "android/app/src/main/assets/public",
+      "plugins/markdown-todolist/assets",
+      "plugins/markdown-todolist/mcp",
+      "plugins/markdown-todolist/ui"
     ]
   },
   {

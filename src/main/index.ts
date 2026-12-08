@@ -7,9 +7,26 @@ import {
 } from "./floatingFocusController";
 import { createFloatingFocusStore } from "./floatingFocusStore";
 import { getFloatingFocusPreferencesPath } from "./paths";
+import {
+  CodexRunnerController,
+  registerCodexRunnerIpcHandlers
+} from "./codexRunnerController";
+import { createCodexRunnerStore } from "./codexRunnerStore";
+import {
+  CodexPluginBridgeController,
+  registerCodexPluginBridgeIpcHandlers
+} from "./codexPluginBridgeController";
+import {
+  getCodexPluginBridgeDescriptorPath,
+  getCodexRunnerArtifactDir,
+  getCodexRunnerStatePath,
+  getCodexRunnerWorkspaceDir
+} from "./paths";
 
 let mainWindow: BrowserWindow | null = null;
 let floatingFocusController: FloatingFocusController | null = null;
+let codexRunnerController: CodexRunnerController | null = null;
+let codexPluginBridgeController: CodexPluginBridgeController | null = null;
 let shutdownStarted = false;
 
 function createWindow(): void {
@@ -35,8 +52,12 @@ function createWindow(): void {
   });
   mainWindow = window;
   floatingFocusController?.attachMainWindow(window);
+  codexRunnerController?.attachMainWindow(window);
+  codexPluginBridgeController?.attachMainWindow(window);
   window.on("closed", () => {
     floatingFocusController?.detachMainWindow(window);
+    codexRunnerController?.detachMainWindow(window);
+    codexPluginBridgeController?.detachMainWindow(window);
     if (mainWindow === window) mainWindow = null;
   });
 
@@ -59,10 +80,26 @@ app.whenReady().then(async () => {
         : {})
     }
   );
+  codexRunnerController = new CodexRunnerController(
+    createCodexRunnerStore(getCodexRunnerStatePath()),
+    {
+      workspaceRoot: getCodexRunnerWorkspaceDir(),
+      artifactRoot: getCodexRunnerArtifactDir()
+    }
+  );
+  codexPluginBridgeController = new CodexPluginBridgeController(
+    getCodexPluginBridgeDescriptorPath()
+  );
   registerIpcHandlers();
   registerFloatingFocusIpcHandlers(floatingFocusController);
+  registerCodexRunnerIpcHandlers(codexRunnerController);
+  registerCodexPluginBridgeIpcHandlers(codexPluginBridgeController);
   createWindow();
-  await floatingFocusController.initialize();
+  await Promise.all([
+    floatingFocusController.initialize(),
+    codexRunnerController.initialize(),
+    codexPluginBridgeController.initialize().catch(() => undefined)
+  ]);
 
   app.on("activate", () => {
     createWindow();
@@ -71,10 +108,17 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", (event) => {
-  if (shutdownStarted || !floatingFocusController) return;
+  if (
+    shutdownStarted || !floatingFocusController || !codexRunnerController ||
+    !codexPluginBridgeController
+  ) return;
   event.preventDefault();
   shutdownStarted = true;
-  void floatingFocusController.shutdown().finally(() => app.quit());
+  void Promise.all([
+    floatingFocusController.shutdown(),
+    codexRunnerController.shutdown(),
+    codexPluginBridgeController.shutdown()
+  ]).finally(() => app.quit());
 });
 
 app.on("window-all-closed", () => {

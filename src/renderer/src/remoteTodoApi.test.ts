@@ -64,7 +64,7 @@ describe("RemoteTodoApi", () => {
         connected: true,
         clientVersion: APP_VERSION,
         serverVersion: "0.8.6",
-        protocolVersion: 9,
+        protocolVersion: 10,
         lastSyncedAt: expect.any(String)
       })
     );
@@ -644,6 +644,88 @@ describe("RemoteTodoApi", () => {
     );
     expect(document.todos).toHaveLength(1);
     await settlePromises();
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+  });
+
+  it("rejects Codex project writes against a protocol 9 server before queueing", async () => {
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["todo-codex"], 1),
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async () =>
+      createJsonResponse({
+        ...createCapabilities(),
+        protocolVersion: 9,
+        features: { ...createCapabilities().features, codexTaskWorkflow: false }
+      })
+    );
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await expect(
+      api.saveCodexProject({
+        listId: "list-1",
+        project: createCodexProject()
+      })
+    ).rejects.toThrow("不支持 Codex 项目任务");
+    expect(api.getSyncStatus().pendingOperations).toBe(0);
+  });
+
+  it("saves and delegates one Codex task through a protocol 10 server", async () => {
+    let serverSnapshot = createSnapshot(["todo-codex"], 1);
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: serverSnapshot,
+        pendingOperations: []
+      })
+    });
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/api/capabilities")) {
+        return createJsonResponse(createCapabilities());
+      }
+      const operations = readOperations({ init: init ?? {}, resolve: () => undefined });
+      serverSnapshot = applySyncOperations(serverSnapshot, operations);
+      return createJsonResponse({
+        acceptedOperationIds: operations.map((operation) => operation.id),
+        snapshot: serverSnapshot
+      });
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const api = new RemoteTodoApi(config, { autoStart: false });
+    await api.saveCodexProject({ listId: "list-1", project: createCodexProject() });
+    const document = await api.transitionCodexTask({
+      listId: "list-1",
+      todoId: "todo-codex",
+      transition: {
+        action: "delegate",
+        idempotencyKey: "delegate-remote-1",
+        expectedRevision: 0,
+        at: "2026-08-08T08:02:00.000Z",
+        taskId: "task-remote-1",
+        projectId: "project-1",
+        acceptanceCriteria: ["Tests pass"]
+      }
+    });
+
+    expect(document.codexProjects).toEqual([
+      expect.objectContaining({ id: "project-1" })
+    ]);
+    expect(document.todos[0]?.codex).toEqual(
+      expect.objectContaining({
+        taskId: "task-remote-1",
+        status: "queued",
+        revision: 1
+      })
+    );
     expect(api.getSyncStatus().pendingOperations).toBe(0);
   });
 
@@ -1567,6 +1649,90 @@ describe("RemoteTodoApi", () => {
     expect(mirrorStorage.writes).toHaveLength(0);
   });
 
+  it("does not let a newer mirror discard browser pending operations", async () => {
+    const pendingOperation: SyncOperation = {
+      id: "op-browser-pending",
+      type: "addTodo",
+      createdAt: "2026-07-21T00:00:00.000Z",
+      payload: {
+        listId: "list-1",
+        todoId: "browser-pending-todo",
+        priority: "P0",
+        text: "Browser pending task",
+        createdAt: "2026-07-21T00:00:00.000Z"
+      }
+    };
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["browser-pending-todo"], 4),
+        pendingOperations: [pendingOperation]
+      })
+    });
+    const mirrorStorage = createMirrorStorage({
+      latest: JSON.stringify(
+        await createLocalMirrorEnvelope(createSnapshot(["mirror-only-todo"], 5), [])
+      )
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+
+    const api = new RemoteTodoApi(config, { autoStart: false, mirrorStorage });
+    await api.waitForLocalMirrorIdle();
+
+    await expect(api.readTodoList("list-1")).resolves.toEqual(
+      expect.objectContaining({
+        todos: [expect.objectContaining({ id: "browser-pending-todo" })]
+      })
+    );
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+  });
+
+  it("restores a newer mirror only when it retains every browser pending operation", async () => {
+    const pendingOperation: SyncOperation = {
+      id: "op-shared-pending",
+      type: "addTodo",
+      createdAt: "2026-07-21T00:00:00.000Z",
+      payload: {
+        listId: "list-1",
+        todoId: "shared-pending-todo",
+        priority: "P0",
+        text: "Shared pending task",
+        createdAt: "2026-07-21T00:00:00.000Z"
+      }
+    };
+    const localStorage = createLocalStorage({
+      [storageKey]: JSON.stringify({
+        config,
+        remoteModeEnabled: true,
+        snapshot: createSnapshot(["shared-pending-todo"], 4),
+        pendingOperations: [pendingOperation]
+      })
+    });
+    const mirrorStorage = createMirrorStorage({
+      latest: JSON.stringify(
+        await createLocalMirrorEnvelope(
+          createSnapshot(["shared-pending-todo", "newer-mirror-todo"], 5),
+          [pendingOperation]
+        )
+      )
+    });
+    vi.stubGlobal("window", { localStorage, clearTimeout, setTimeout });
+
+    const api = new RemoteTodoApi(config, { autoStart: false, mirrorStorage });
+    await api.waitForLocalMirrorIdle();
+
+    await expect(api.readTodoList("list-1")).resolves.toEqual(
+      expect.objectContaining({
+        todos: expect.arrayContaining([
+          expect.objectContaining({ id: "shared-pending-todo" }),
+          expect.objectContaining({ id: "newer-mirror-todo" })
+        ])
+      })
+    );
+    expect(api.getSyncStatus().pendingOperations).toBe(1);
+  });
+
   it("reports mirror write failures without blocking local state", async () => {
     const localStorage = createLocalStorage({
       [storageKey]: JSON.stringify({
@@ -1691,7 +1857,7 @@ function createSnapshot(todoIds: string[], version: number): SyncServerSnapshot 
 
 function createCapabilities() {
   return {
-    protocolVersion: 9,
+    protocolVersion: 10,
     serverVersion: "0.8.6",
     features: {
       nestedTodos: true,
@@ -1702,8 +1868,19 @@ function createCapabilities() {
       crossPriorityMoves: true,
       ruleBasedReviews: true,
       listRename: true,
-      automaticRecurrenceDeadlines: true
+      automaticRecurrenceDeadlines: true,
+      codexTaskWorkflow: true
     }
+  };
+}
+
+function createCodexProject() {
+  return {
+    id: "project-1",
+    name: "Markdown TodoList",
+    repository: "AXing567/MarkdownTodoList",
+    createdAt: "2026-08-08T08:01:00.000Z",
+    updatedAt: "2026-08-08T08:01:00.000Z"
   };
 }
 

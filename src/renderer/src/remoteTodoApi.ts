@@ -31,6 +31,7 @@ import {
   type ReorderTodoRequest,
   type RuleReviewRecord,
   type SaveRuleReviewRequest,
+  type SaveCodexProjectRequest,
   type SaveTodoReviewRequest,
   type SyncBackupRecord,
   type SyncBackupPolicy,
@@ -47,6 +48,7 @@ import {
   type TodoChangeEvent,
   type TodoListDocument,
   type TodoListSummary,
+  type TransitionCodexTaskRequest,
   type ToggleTodoOperation,
   type ToggleTodoRequest,
   type UpdateTodoRequest
@@ -494,6 +496,53 @@ export class RemoteTodoApi implements TodoApi {
         prompt: request.prompt
       }
     };
+    await this.applyOperation(operation);
+    return this.readTodoList(request.listId);
+  }
+
+  async saveCodexProject(
+    request: SaveCodexProjectRequest
+  ): Promise<TodoListDocument> {
+    await this.ensureCodexTaskWorkflowSupport();
+    const operation: SyncOperation = {
+      id: createClientId("op"),
+      type: "saveCodexProject",
+      createdAt: request.project.updatedAt,
+      payload: request
+    };
+    await this.applyOperation(operation);
+    return this.readTodoList(request.listId);
+  }
+
+  async transitionCodexTask(
+    request: TransitionCodexTaskRequest
+  ): Promise<TodoListDocument> {
+    await this.ensureCodexTaskWorkflowSupport();
+    const operation: SyncOperation = {
+      id: request.transition.idempotencyKey,
+      type: "transitionCodexTask",
+      createdAt: request.transition.at,
+      payload: request
+    };
+    const current = this.state.snapshot.lists
+      .find((list) => list.id === request.listId)
+      ?.todos.find((todo) => todo.id === request.todoId);
+    if (current?.codex?.lastTransitionId === operation.id) {
+      return this.readTodoList(request.listId);
+    }
+    const pending = this.state.pendingOperations.find((item) => item.id === operation.id);
+    if (pending) {
+      if (canonicalJson(pending) !== canonicalJson(operation)) {
+        throw new Error(
+          JSON.stringify({
+            message: "Codex 状态操作标识已被其他内容使用",
+            code: "IDEMPOTENCY_CONFLICT"
+          })
+        );
+      }
+      await this.flushPendingOperations();
+      return this.readTodoList(request.listId);
+    }
     await this.applyOperation(operation);
     return this.readTodoList(request.listId);
   }
@@ -1101,6 +1150,26 @@ export class RemoteTodoApi implements TodoApi {
     throw createAutomaticRecurrenceDeadlineCompatibilityError();
   }
 
+  private async ensureCodexTaskWorkflowSupport(): Promise<void> {
+    if (this.state.capabilities && supportsCodexTaskWorkflow(this.state.capabilities)) {
+      return;
+    }
+    if (this.state.capabilities) throw createCodexTaskWorkflowCompatibilityError();
+    try {
+      const capabilities = await this.refreshCapabilities();
+      if (supportsCodexTaskWorkflow(capabilities)) return;
+    } catch (error) {
+      if (
+        error instanceof RemoteRequestError &&
+        error.status !== 404 &&
+        error.code !== "INVALID_REMOTE_RESPONSE"
+      ) {
+        throw error;
+      }
+    }
+    throw createCodexTaskWorkflowCompatibilityError();
+  }
+
   private markSyncSuccess(): void {
     this.state.lastSyncedAt = new Date().toISOString();
     delete this.state.lastError;
@@ -1310,14 +1379,24 @@ function shouldRestoreLocalMirror(
 ): boolean {
   if (!storedState) return true;
   if (mirror.snapshot.version !== currentState.snapshot.version) {
-    return mirror.snapshot.version > currentState.snapshot.version;
+    return (
+      mirror.snapshot.version > currentState.snapshot.version &&
+      containsPendingOperations(mirror.pendingOperations, currentState.pendingOperations)
+    );
   }
   if (canonicalJson(mirror.snapshot) !== canonicalJson(currentState.snapshot)) return false;
   if (mirror.pendingOperations.length <= currentState.pendingOperations.length) return false;
+  return containsPendingOperations(mirror.pendingOperations, currentState.pendingOperations);
+}
+
+function containsPendingOperations(
+  candidate: SyncOperation[],
+  required: SyncOperation[]
+): boolean {
   const mirrorOperations = new Map(
-    mirror.pendingOperations.map((operation) => [operation.id, canonicalJson(operation)])
+    candidate.map((operation) => [operation.id, canonicalJson(operation)])
   );
-  return currentState.pendingOperations.every(
+  return required.every(
     (operation) => mirrorOperations.get(operation.id) === canonicalJson(operation)
   );
 }
@@ -1405,6 +1484,15 @@ function createAutomaticRecurrenceDeadlineCompatibilityError(): Error {
   return new Error(
     JSON.stringify({
       message: "同步服务器版本过旧或暂时无法确认能力，不支持自动周期截止日期，请联网升级 VPS 服务端。",
+      code: "REMOTE_SERVER_INCOMPATIBLE"
+    })
+  );
+}
+
+function createCodexTaskWorkflowCompatibilityError(): Error {
+  return new Error(
+    JSON.stringify({
+      message: "同步服务器版本过旧或暂时无法确认能力，不支持 Codex 项目任务，请联网升级 VPS 服务端。",
       code: "REMOTE_SERVER_INCOMPATIBLE"
     })
   );
@@ -1516,6 +1604,10 @@ function supportsAutomaticRecurrenceDeadlines(
   );
 }
 
+function supportsCodexTaskWorkflow(capabilities: SyncServerCapabilities): boolean {
+  return capabilities.protocolVersion >= 10 && capabilities.features.codexTaskWorkflow;
+}
+
 function normalizeBackupPolicy(value: unknown): SyncBackupPolicy | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Partial<SyncBackupPolicy>;
@@ -1594,6 +1686,7 @@ function normalizeCapabilities(value: unknown): SyncServerCapabilities {
       ruleBasedReviews?: unknown;
       listRename?: unknown;
       automaticRecurrenceDeadlines?: unknown;
+      codexTaskWorkflow?: unknown;
     };
   };
   return {
@@ -1611,7 +1704,8 @@ function normalizeCapabilities(value: unknown): SyncServerCapabilities {
       ruleBasedReviews: candidate?.features?.ruleBasedReviews === true,
       listRename: candidate?.features?.listRename === true,
       automaticRecurrenceDeadlines:
-        candidate?.features?.automaticRecurrenceDeadlines === true
+        candidate?.features?.automaticRecurrenceDeadlines === true,
+      codexTaskWorkflow: candidate?.features?.codexTaskWorkflow === true
     }
   };
 }
@@ -1749,7 +1843,24 @@ function parseRemoteMessage(value: unknown): RemoteMessage | null {
 function cloneDocument(document: TodoListDocument): TodoListDocument {
   return {
     ...document,
-    todos: document.todos.map((todo) => ({ ...todo })),
-    reviews: (document.reviews ?? []).map((review) => ({ ...review }))
+    todos: document.todos.map((todo) => ({
+      ...todo,
+      ...(todo.codex
+        ? {
+            codex: {
+              ...todo.codex,
+              acceptanceCriteria: [...todo.codex.acceptanceCriteria],
+              ...(todo.codex.lease ? { lease: { ...todo.codex.lease } } : {})
+            }
+          }
+        : {})
+    })),
+    reviews: (document.reviews ?? []).map((review) => ({ ...review })),
+    codexProjects: (document.codexProjects ?? []).map((project) => ({ ...project })),
+    codexRuns: (document.codexRuns ?? []).map((run) => ({
+      ...run,
+      ...(run.changedFiles ? { changedFiles: [...run.changedFiles] } : {}),
+      ...(run.checks ? { checks: run.checks.map((check) => ({ ...check })) } : {})
+    }))
   };
 }

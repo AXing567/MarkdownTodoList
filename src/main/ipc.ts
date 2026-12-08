@@ -15,7 +15,9 @@ import {
   removeTodoList,
   reorderTodo,
   revealFile,
+  saveCodexProject,
   saveReview,
+  transitionCodexTask,
   toggleTodo,
   updateTodo
 } from "./todoService";
@@ -48,6 +50,12 @@ export function registerIpcHandlers(): void {
   ipcMain.handle("todo:move", (_event, request) => withErrors(() => moveTodo(request)));
   ipcMain.handle("todo:save-review", (_event, request) =>
     withErrors(() => saveReview(request))
+  );
+  ipcMain.handle("todo:save-codex-project", (_event, request) =>
+    withErrors(() => saveCodexProject(request))
+  );
+  ipcMain.handle("todo:transition-codex-task", (_event, request) =>
+    withErrors(() => transitionCodexTask(request))
   );
   ipcMain.handle("todo:list-rule-reviews", () => withErrors(listRuleReviews));
   ipcMain.handle("todo:save-rule-review", (_event, request) =>

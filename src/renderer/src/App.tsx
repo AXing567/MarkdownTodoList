@@ -2,6 +2,7 @@ import {
   ArrowUpToLine,
   BarChart3,
   Bell,
+  Bot,
   CalendarDays,
   Check,
   ChevronDown,
@@ -93,6 +94,8 @@ import {
   saveRemoteConfig
 } from "./todoApiProvider";
 import { RemoteTodoApi } from "./remoteTodoApi";
+import { CodexWorkspace } from "./CodexWorkspace";
+import { installCodexPluginBridgeRuntime } from "./codexPluginBridge";
 import {
   cancelMissingTodoListReminders,
   cancelTodoListReminders,
@@ -362,7 +365,7 @@ export function App(): ReactElement {
   const todayDateKey = getTodayDateKey(currentTime);
   const [customFilterStart, setCustomFilterStart] = useState(() => getTodayDateKey());
   const [customFilterEnd, setCustomFilterEnd] = useState(() => getTodayDateKey());
-  const [workspaceView, setWorkspaceView] = useState<"todos" | "review">("todos");
+  const [workspaceView, setWorkspaceView] = useState<"todos" | "review" | "codex">("todos");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeSearchResultIndex, setActiveSearchResultIndex] = useState(0);
@@ -472,6 +475,11 @@ export function App(): ReactElement {
     });
 
     return unsubscribe;
+  }, [todoApi]);
+
+  useEffect(() => {
+    if (!todoApi) return;
+    return installCodexPluginBridgeRuntime(todoApi, window.codexRunnerApi);
   }, [todoApi]);
 
   useEffect(() => {
@@ -3041,7 +3049,7 @@ export function App(): ReactElement {
               </div>
             )}
           </div>
-          {activeList ? (
+          {activeList && workspaceView === "todos" ? (
             <div className="header-actions">
               <div className="counter" aria-label="待办统计">
                 <strong>{openCount}</strong>
@@ -3108,6 +3116,16 @@ export function App(): ReactElement {
                   }}
                 >
                   <Sparkles size={16} />复盘
+                </button>
+                <button
+                  className={workspaceView === "codex" ? "active" : ""}
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceView("codex");
+                    closeTodoSearch();
+                  }}
+                >
+                  <Bot size={16} />Codex
                 </button>
               </div>
               {activeList && workspaceView === "todos" ? (
@@ -3488,6 +3506,14 @@ export function App(): ReactElement {
               <div className="empty-todos">请先选择一个 TodoList 再生成 AI 复盘</div>
             )}
           </section>
+        ) : workspaceView === "codex" && todoApi ? (
+          <CodexWorkspace
+            api={todoApi}
+            document={activeList}
+            onDocumentChange={setActiveDocument}
+            onSuccess={(message) => setStatus({ kind: "idle", message })}
+            onError={(error) => setStatus({ kind: "error", message: readApiError(error) })}
+          />
         ) : activeList ? (
           <div className="priority-grid">
             {PRIORITIES.map((priority) => (
@@ -4137,6 +4163,20 @@ export function App(): ReactElement {
             >
               {contextMenuIsFloating ? <PinOff size={15} /> : <Pin size={15} />}
               {contextMenuIsFloating ? "取消悬浮" : "悬浮"}
+            </button>
+            <button
+              className="todo-context-menu-item"
+              type="button"
+              role="menuitem"
+              hidden={todoContextMenu.todo.completed || Boolean(todoContextMenu.todo.codex)}
+              onClick={() => {
+                setTodoContextMenu(null);
+                setWorkspaceView("codex");
+                closeTodoSearch();
+              }}
+            >
+              <Bot size={15} />
+              交给 Codex
             </button>
             <button
               className="todo-context-menu-item"

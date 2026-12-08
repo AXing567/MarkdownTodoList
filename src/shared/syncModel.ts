@@ -1,11 +1,14 @@
 import {
   normalizeTodoText,
+  parseCodexProjects,
+  parseCodexRuns,
   parseMarkdown,
   parseTodoReviews,
   renderMarkdown
 } from "./markdownFormat";
 import {
   PRIORITIES,
+  type CodexRunRecord,
   type ExportMarkdownResponse,
   type Priority,
   type SyncOperation,
@@ -14,6 +17,11 @@ import {
   type TodoListDocument,
   type TodoListSummary
 } from "./todoTypes";
+import {
+  applyCodexTaskTransition,
+  CodexWorkflowError,
+  normalizeCodexProject
+} from "./codexWorkflow";
 import {
   createNextRecurringMetadata,
   createNextScheduledTodoAfterSkip,
@@ -40,6 +48,12 @@ export type SyncModelErrorCode =
   | "INVALID_REMINDER"
   | "INVALID_RULE_REVIEW"
   | "INVALID_TODO_MOVE"
+  | "INVALID_CODEX_PROJECT"
+  | "INVALID_CODEX_WORKFLOW"
+  | "CODEX_WORKFLOW_CONFLICT"
+  | "INVALID_CODEX_TRANSITION"
+  | "CODEX_LEASE_EXPIRED"
+  | "CODEX_RUN_CONFLICT"
   | "IDEMPOTENCY_CONFLICT"
   | "BACKUP_NOT_FOUND"
   | "INVALID_MARKDOWN";
@@ -83,7 +97,9 @@ export function applySyncOperation(
         updatedAt: timestamp,
         version,
         todos: [],
-        reviews: []
+        reviews: [],
+        codexProjects: [],
+        codexRuns: []
       });
       break;
     }
@@ -428,10 +444,55 @@ export function applySyncOperation(
       ];
       break;
     }
+    case "saveCodexProject": {
+      const list = requireList(lists, operation.payload.listId);
+      const project = normalizeCodexProject(operation.payload.project);
+      if (!project) {
+        throw new SyncModelError("INVALID_CODEX_PROJECT", "Codex 项目信息无效");
+      }
+      list.codexProjects = [
+        project,
+        ...(list.codexProjects ?? []).filter((item) => item.id !== project.id)
+      ];
+      touchList(list, timestamp, version);
+      break;
+    }
+    case "transitionCodexTask": {
+      const list = requireList(lists, operation.payload.listId);
+      const todo = requireTodo(list, operation.payload.todoId);
+      if (operation.payload.transition.idempotencyKey !== operation.id) {
+        throw new SyncModelError(
+          "INVALID_CODEX_TRANSITION",
+          "Codex 状态操作的幂等标识不匹配"
+        );
+      }
+      try {
+        const result = applyCodexTaskTransition(
+          todo,
+          list.codexProjects ?? [],
+          list.codexRuns ?? [],
+          operation.payload.transition
+        );
+        list.todos = list.todos.map((item) =>
+          item.id === todo.id ? result.todo : item
+        );
+        list.codexRuns = result.runs;
+        touchTodo(result.todo, timestamp, version);
+        touchList(list, timestamp, version);
+      } catch (error) {
+        if (error instanceof CodexWorkflowError) {
+          throw new SyncModelError(error.code, error.message);
+        }
+        throw error;
+      }
+      break;
+    }
     case "importMarkdown": {
       const name = normalizeListName(operation.payload.name);
       const todos = parseImportedMarkdown(operation.payload.markdown, timestamp, version);
       const reviews = parseTodoReviews(operation.payload.markdown);
+      const codexProjects = parseCodexProjects(operation.payload.markdown);
+      const codexRuns = parseCodexRuns(operation.payload.markdown);
       upsertList(lists, {
         id: operation.payload.listId,
         name,
@@ -440,7 +501,9 @@ export function applySyncOperation(
         updatedAt: timestamp,
         version,
         todos,
-        reviews
+        reviews,
+        codexProjects,
+        codexRuns
       });
       break;
     }
@@ -519,7 +582,12 @@ export function createSummaryFromDocument(document: TodoListDocument): TodoListS
 export function exportListToMarkdown(document: TodoListDocument): ExportMarkdownResponse {
   return {
     fileName: `${createSafeFileBaseName(document.name)}.md`,
-    markdown: renderMarkdown(document.todos, document.reviews ?? [])
+    markdown: renderMarkdown(
+      document.todos,
+      document.reviews ?? [],
+      document.codexProjects ?? [],
+      document.codexRuns ?? []
+    )
   };
 }
 
@@ -535,7 +603,9 @@ function cloneList(list: TodoListDocument): TodoListDocument {
   return {
     ...list,
     todos: list.todos.map(cloneTodo),
-    reviews: (list.reviews ?? []).map((review) => ({ ...review }))
+    reviews: (list.reviews ?? []).map((review) => ({ ...review })),
+    codexProjects: (list.codexProjects ?? []).map((project) => ({ ...project })),
+    codexRuns: (list.codexRuns ?? []).map(cloneCodexRun)
   };
 }
 
@@ -552,6 +622,20 @@ function cloneTodo(todo: TodoItem): TodoItem {
   }
   if (todo.recurrenceSeries) clone.recurrenceSeries = { ...todo.recurrenceSeries };
   if (todo.reminder) clone.reminder = { ...todo.reminder };
+  if (todo.codex) {
+    clone.codex = {
+      ...todo.codex,
+      acceptanceCriteria: [...todo.codex.acceptanceCriteria]
+    };
+    if (todo.codex.lease) clone.codex.lease = { ...todo.codex.lease };
+  }
+  return clone;
+}
+
+function cloneCodexRun(run: CodexRunRecord): CodexRunRecord {
+  const clone: CodexRunRecord = { ...run };
+  if (run.changedFiles) clone.changedFiles = [...run.changedFiles];
+  if (run.checks) clone.checks = run.checks.map((check) => ({ ...check }));
   return clone;
 }
 

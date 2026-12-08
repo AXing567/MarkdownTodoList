@@ -11,7 +11,9 @@ import {
   type RenameTodoListRequest,
   type ReorderTodoRequest,
   type SaveMarkdownToLocalRequest,
+  type SaveCodexProjectRequest,
   type SaveTodoReviewRequest,
+  type TransitionCodexTaskRequest,
   type TodoDateMetadata,
   type TodoListDocument,
   type TodoListSummary,
@@ -29,11 +31,15 @@ import {
   deleteTodoFromFile,
   deriveDefaultName,
   readTodoFile,
+  readCodexProjects,
+  readCodexRuns,
   readTodoReviews,
   moveTodoInFile,
   reorderTodoInFile,
   saveTodoReviewToFile,
+  saveCodexProjectToFile,
   setTodoCompletedInFile,
+  transitionCodexTaskInFile,
   updateTodoTextInFile
 } from "./markdownTodo";
 import { getManagedTodoDir, getRegistryPath } from "./paths";
@@ -226,10 +232,30 @@ export async function saveReview(request: SaveTodoReviewRequest): Promise<TodoLi
     prompt,
     createdAt: request.createdAt ?? new Date().toISOString()
   };
-  const reviews = await saveTodoReviewToFile(summary.filePath, review);
+  await saveTodoReviewToFile(summary.filePath, review);
   const updatedSummary = await touchSummary(summary);
   const todos = await readTodoFile(summary.filePath);
-  return { ...updatedSummary, todos, reviews };
+  return readDocument(updatedSummary, todos);
+}
+
+export async function saveCodexProject(
+  request: SaveCodexProjectRequest
+): Promise<TodoListDocument> {
+  const summary = await requireList(request.listId);
+  await saveCodexProjectToFile(summary.filePath, request.project);
+  return readDocument(await touchSummary(summary));
+}
+
+export async function transitionCodexTask(
+  request: TransitionCodexTaskRequest
+): Promise<TodoListDocument> {
+  const summary = await requireList(request.listId);
+  await transitionCodexTaskInFile(
+    summary.filePath,
+    request.todoId,
+    request.transition
+  );
+  return readDocument(await touchSummary(summary));
 }
 
 export async function revealFile(listId: string): Promise<void> {
@@ -309,11 +335,13 @@ async function readDocument(
   summary: TodoListSummary,
   todos?: TodoListDocument["todos"]
 ): Promise<TodoListDocument> {
-  const [documentTodos, reviews] = await Promise.all([
+  const [documentTodos, reviews, codexProjects, codexRuns] = await Promise.all([
     todos ? Promise.resolve(todos) : readTodoFile(summary.filePath),
-    readTodoReviews(summary.filePath)
+    readTodoReviews(summary.filePath),
+    readCodexProjects(summary.filePath),
+    readCodexRuns(summary.filePath)
   ]);
-  return { ...summary, todos: documentTodos, reviews };
+  return { ...summary, todos: documentTodos, reviews, codexProjects, codexRuns };
 }
 
 async function requireList(listId: string): Promise<TodoListSummary> {

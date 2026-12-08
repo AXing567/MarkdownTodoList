@@ -2,8 +2,31 @@ export const PRIORITIES = ["P0", "P1", "P2"] as const;
 export const APP_VERSION = "0.8.6";
 export const TODO_REMINDER_OFFSETS = [0, 1, 3] as const;
 export const TODO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
+export const CODEX_TASK_STATUSES = [
+  "queued",
+  "claimed",
+  "in_progress",
+  "self_checking",
+  "pending_verification",
+  "blocked",
+  "returned",
+  "completed",
+  "cancelled"
+] as const;
+export const CODEX_RUN_STATUSES = [
+  "claimed",
+  "in_progress",
+  "self_checking",
+  "submitted",
+  "blocked",
+  "returned",
+  "accepted",
+  "cancelled"
+] as const;
 
 export type Priority = (typeof PRIORITIES)[number];
+export type CodexTaskStatus = (typeof CODEX_TASK_STATUSES)[number];
+export type CodexRunStatus = (typeof CODEX_RUN_STATUSES)[number];
 
 export type TodoRecurrenceUnit = "day" | "week" | "month";
 export type TodoWeekday = (typeof TODO_WEEKDAYS)[number];
@@ -30,6 +53,132 @@ export type TodoReminder = {
   time: string;
 };
 
+export type CodexProject = {
+  id: string;
+  name: string;
+  repository?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CodexTaskLease = {
+  id: string;
+  owner: string;
+  expiresAt: string;
+  renewedAt: string;
+};
+
+export type CodexTaskWorkflow = {
+  taskId: string;
+  projectId: string;
+  status: CodexTaskStatus;
+  revision: number;
+  lastTransitionId: string;
+  acceptanceCriteria: string[];
+  updatedAt: string;
+  currentRunId?: string;
+  lease?: CodexTaskLease;
+};
+
+export type CodexCheckStatus = "passed" | "failed" | "skipped";
+
+export type CodexCheckEvidence = {
+  id: string;
+  label: string;
+  status: CodexCheckStatus;
+  command?: string;
+  summary?: string;
+};
+
+export type CodexRunRecord = {
+  id: string;
+  taskId: string;
+  projectId: string;
+  attempt: number;
+  status: CodexRunStatus;
+  agent: string;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  summary?: string;
+  branch?: string;
+  commit?: string;
+  changedFiles?: string[];
+  checks?: CodexCheckEvidence[];
+  blocker?: string;
+  userFeedback?: string;
+};
+
+export type CodexRunEvidenceInput = {
+  summary: string;
+  branch?: string;
+  commit?: string;
+  changedFiles?: string[];
+  checks?: CodexCheckEvidence[];
+};
+
+type CodexTransitionBase = {
+  idempotencyKey: string;
+  expectedRevision: number;
+  at: string;
+};
+
+export type CodexTaskTransition =
+  | (CodexTransitionBase & {
+      action: "delegate";
+      taskId: string;
+      projectId: string;
+      acceptanceCriteria: string[];
+    })
+  | (CodexTransitionBase & {
+      action: "update_definition";
+      projectId: string;
+      acceptanceCriteria: string[];
+    })
+  | (CodexTransitionBase & {
+      action: "claim";
+      runId: string;
+      leaseId: string;
+      owner: string;
+      leaseExpiresAt: string;
+    })
+  | (CodexTransitionBase & {
+      action: "start" | "begin_self_check";
+      runId: string;
+      leaseId: string;
+    })
+  | (CodexTransitionBase & {
+      action: "renew_lease";
+      runId: string;
+      leaseId: string;
+      leaseExpiresAt: string;
+    })
+  | (CodexTransitionBase & {
+      action: "submit_for_verification";
+      runId: string;
+      leaseId: string;
+      evidence: CodexRunEvidenceInput;
+    })
+  | (CodexTransitionBase & {
+      action: "block";
+      runId: string;
+      leaseId: string;
+      reason: string;
+      evidence?: CodexRunEvidenceInput;
+    })
+  | (CodexTransitionBase & {
+      action: "approve";
+      runId: string;
+    })
+  | (CodexTransitionBase & {
+      action: "return";
+      runId: string;
+      feedback: string;
+    })
+  | (CodexTransitionBase & {
+      action: "requeue" | "cancel";
+    });
+
 export type TodoDateMetadata = {
   createdAt?: string;
   completedAt?: string;
@@ -39,6 +188,7 @@ export type TodoDateMetadata = {
   recurrenceSeries?: TodoRecurrenceSeries;
   recurrenceKey?: string;
   reminder?: TodoReminder;
+  codex?: CodexTaskWorkflow;
 };
 
 export type TodoItem = TodoDateMetadata & {
@@ -63,6 +213,8 @@ export type TodoListSummary = {
 export type TodoListDocument = TodoListSummary & {
   todos: TodoItem[];
   reviews?: TodoReviewRecord[];
+  codexProjects?: CodexProject[];
+  codexRuns?: CodexRunRecord[];
 };
 
 export type TodoReviewRecord = {
@@ -177,6 +329,17 @@ export type SaveRuleReviewRequest = {
   statistics: RuleReviewStatistics;
   ruleVersion: number;
   generatedAt?: string;
+};
+
+export type SaveCodexProjectRequest = {
+  listId: string;
+  project: CodexProject;
+};
+
+export type TransitionCodexTaskRequest = {
+  listId: string;
+  todoId: string;
+  transition: CodexTaskTransition;
 };
 
 export type ImportMarkdownRequest = {
@@ -383,6 +546,20 @@ export type SaveRuleReviewOperation = {
   payload: RuleReviewRecord;
 };
 
+export type SaveCodexProjectOperation = {
+  id: string;
+  type: "saveCodexProject";
+  createdAt: string;
+  payload: SaveCodexProjectRequest;
+};
+
+export type TransitionCodexTaskOperation = {
+  id: string;
+  type: "transitionCodexTask";
+  createdAt: string;
+  payload: TransitionCodexTaskRequest;
+};
+
 export type SyncOperation =
   | CreateListOperation
   | RemoveListOperation
@@ -395,6 +572,8 @@ export type SyncOperation =
   | MoveTodoOperation
   | SaveReviewOperation
   | SaveRuleReviewOperation
+  | SaveCodexProjectOperation
+  | TransitionCodexTaskOperation
   | ImportMarkdownOperation;
 
 export type SyncOperationRequest = {
@@ -414,6 +593,8 @@ export type TodoApi = {
   reorderTodo: (request: ReorderTodoRequest) => Promise<TodoListDocument>;
   moveTodo: (request: MoveTodoRequest) => Promise<TodoListDocument>;
   saveReview: (request: SaveTodoReviewRequest) => Promise<TodoListDocument>;
+  saveCodexProject: (request: SaveCodexProjectRequest) => Promise<TodoListDocument>;
+  transitionCodexTask: (request: TransitionCodexTaskRequest) => Promise<TodoListDocument>;
   listRuleReviews: () => Promise<RuleReviewRecord[]>;
   saveRuleReview: (request: SaveRuleReviewRequest) => Promise<RuleReviewRecord[]>;
   removeTodoList: (listId: string) => Promise<TodoListSummary[]>;
@@ -458,6 +639,7 @@ export type SyncServerCapabilities = {
     ruleBasedReviews: boolean;
     listRename: boolean;
     automaticRecurrenceDeadlines: boolean;
+    codexTaskWorkflow: boolean;
   };
 };
 

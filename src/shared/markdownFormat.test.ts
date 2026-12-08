@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdown, parseTodoReviews, renderMarkdown } from "./markdownFormat";
+import {
+  parseCodexProjects,
+  parseCodexRuns,
+  parseMarkdown,
+  parseMarkdownWithLines,
+  parseTodoReviews,
+  renderMarkdown
+} from "./markdownFormat";
 
 describe("markdownFormat metadata", () => {
   it("round-trips due-date reminder metadata", () => {
@@ -186,5 +193,108 @@ describe("markdownFormat metadata", () => {
     );
     expect(markdown).not.toContain("updatedAt");
     expect(markdown).not.toContain("version");
+  });
+
+  it("round-trips Codex task, project, and bounded run evidence", () => {
+    const project = {
+      id: "project-1",
+      name: "Markdown TodoList",
+      repository: "AXing567/MarkdownTodoList",
+      createdAt: "2026-08-08T08:00:00.000Z",
+      updatedAt: "2026-08-08T08:00:00.000Z"
+    };
+    const run = {
+      id: "run-1",
+      taskId: "codex-task-1",
+      projectId: "project-1",
+      attempt: 1,
+      status: "submitted" as const,
+      agent: "codex-local",
+      startedAt: "2026-08-08T08:10:00.000Z",
+      updatedAt: "2026-08-08T08:30:00.000Z",
+      finishedAt: "2026-08-08T08:30:00.000Z",
+      summary: "Implementation and self-check complete.",
+      branch: "codex/codex-project-workflow",
+      changedFiles: ["src/shared/codexWorkflow.ts"],
+      checks: [{ id: "tests", label: "Unit tests", status: "passed" as const }]
+    };
+    const markdown = renderMarkdown(
+      [
+        {
+          id: "local-todo-id",
+          priority: "P0",
+          text: "Implement Codex workflow",
+          completed: false,
+          codex: {
+            taskId: "codex-task-1",
+            projectId: "project-1",
+            status: "pending_verification",
+            revision: 5,
+            lastTransitionId: "submit-1",
+            acceptanceCriteria: ["Tests pass"],
+            updatedAt: "2026-08-08T08:30:00.000Z",
+            currentRunId: "run-1"
+          }
+        }
+      ],
+      [],
+      [project],
+      [run]
+    );
+    const parsed = parseMarkdownWithLines(markdown);
+
+    expect(markdown).toContain("# Codex Projects");
+    expect(markdown).toContain("# Codex Runs");
+    expect(parsed.todos[0]?.codex).toEqual(
+      expect.objectContaining({ taskId: "codex-task-1", status: "pending_verification" })
+    );
+    expect(parsed.codexProjects).toEqual([project]);
+    expect(parsed.codexRuns).toEqual([run]);
+    expect(parseCodexProjects(markdown)).toEqual([project]);
+    expect(parseCodexRuns(markdown)).toEqual([run]);
+    expect(parseMarkdown(markdown)).toHaveLength(1);
+  });
+
+  it("keeps the stable Codex task ID when Markdown text changes its derived todo ID", () => {
+    const first = parseMarkdown(
+      [
+        "# P0",
+        "- [ ] Original title",
+        '<!-- todo-meta: {"codex":{"taskId":"codex-task-1","projectId":"project-1","status":"queued","revision":1,"lastTransitionId":"delegate-1","acceptanceCriteria":["Pass"],"updatedAt":"2026-08-08T08:00:00.000Z"}} -->',
+        ""
+      ].join("\n")
+    )[0];
+    const second = parseMarkdown(
+      [
+        "# P0",
+        "- [ ] Renamed title",
+        '<!-- todo-meta: {"codex":{"taskId":"codex-task-1","projectId":"project-1","status":"queued","revision":1,"lastTransitionId":"delegate-1","acceptanceCriteria":["Pass"],"updatedAt":"2026-08-08T08:00:00.000Z"}} -->',
+        ""
+      ].join("\n")
+    )[0];
+
+    expect(first?.id).not.toBe(second?.id);
+    expect(first?.codex?.taskId).toBe("codex-task-1");
+    expect(second?.codex?.taskId).toBe("codex-task-1");
+  });
+
+  it("ignores malformed Codex records without losing ordinary todos", () => {
+    const markdown = [
+      "# P0",
+      "- [ ] Ordinary todo",
+      '<!-- todo-meta: {"codex":{"taskId":"task-1","projectId":"project-1","status":"in_progress","revision":2,"acceptanceCriteria":["Pass"],"updatedAt":"2026-08-08T08:00:00.000Z","currentRunId":"run-1"}} -->',
+      "",
+      "# Codex Projects",
+      '<!-- codex-project: {"id":"","name":"Invalid"} -->',
+      "# Codex Runs",
+      '<!-- codex-run: {"id":"run-1"} -->',
+      ""
+    ].join("\n");
+    const parsed = parseMarkdownWithLines(markdown);
+
+    expect(parsed.todos).toHaveLength(1);
+    expect(parsed.todos[0]).not.toHaveProperty("codex");
+    expect(parsed.codexProjects).toEqual([]);
+    expect(parsed.codexRuns).toEqual([]);
   });
 });

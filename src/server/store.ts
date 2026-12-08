@@ -10,6 +10,11 @@ import {
 import { canonicalJson } from "../shared/canonicalJson";
 import { cloneRuleReviewRecord, normalizeRuleReviewRecords } from "../shared/ruleReview";
 import {
+  normalizeCodexProject,
+  normalizeCodexRunRecord,
+  normalizeCodexTaskWorkflow
+} from "../shared/codexWorkflow";
+import {
   DEFAULT_SYNC_BACKUP_RETENTION,
   type SyncBackupPolicy,
   type SyncBackupReason,
@@ -404,8 +409,25 @@ function cloneSnapshot(snapshot: SyncServerSnapshot): SyncServerSnapshot {
     ruleReviews: snapshot.ruleReviews.map(cloneRuleReviewRecord),
     lists: snapshot.lists.map((list) => ({
       ...list,
-      todos: list.todos.map((todo) => ({ ...todo })),
-      reviews: (list.reviews ?? []).map((review) => ({ ...review }))
+      todos: list.todos.map((todo) => ({
+        ...todo,
+        ...(todo.codex
+          ? {
+              codex: {
+                ...todo.codex,
+                acceptanceCriteria: [...todo.codex.acceptanceCriteria],
+                ...(todo.codex.lease ? { lease: { ...todo.codex.lease } } : {})
+              }
+            }
+          : {})
+      })),
+      reviews: (list.reviews ?? []).map((review) => ({ ...review })),
+      codexProjects: (list.codexProjects ?? []).map((project) => ({ ...project })),
+      codexRuns: (list.codexRuns ?? []).map((run) => ({
+        ...run,
+        ...(run.changedFiles ? { changedFiles: [...run.changedFiles] } : {}),
+        ...(run.checks ? { checks: run.checks.map((check) => ({ ...check })) } : {})
+      }))
     }))
   };
 }
@@ -428,10 +450,19 @@ function normalizeSnapshot(value: unknown): SyncServerSnapshot | null {
     version: candidate.version,
     lists: candidate.lists.map((list) => ({
       ...list,
-      todos: list.todos.map((todo) => ({ ...todo })),
+      todos: list.todos.map((todo) => {
+        const codex = todo.codex ? normalizeCodexTaskWorkflow(todo.codex) : null;
+        return codex ? { ...todo, codex } : { ...todo };
+      }),
       ...(Array.isArray(list.reviews)
         ? { reviews: list.reviews.map((review) => ({ ...review, kind: "ai" as const })) }
-        : {})
+        : {}),
+      codexProjects: (list.codexProjects ?? []).map((project) =>
+        normalizeCodexProject(project)
+      ) as NonNullable<typeof list.codexProjects>,
+      codexRuns: (list.codexRuns ?? []).map((run) =>
+        normalizeCodexRunRecord(run)
+      ) as NonNullable<typeof list.codexRuns>
     })),
     ruleReviews
   };
@@ -450,7 +481,13 @@ function isValidSnapshotList(value: unknown): value is SyncServerSnapshot["lists
       (typeof list.version === "number" && Number.isInteger(list.version))) &&
     Array.isArray(list.todos) &&
     list.todos.every(isValidSnapshotTodo) &&
-    (list.reviews === undefined || Array.isArray(list.reviews))
+    (list.reviews === undefined || Array.isArray(list.reviews)) &&
+    (list.codexProjects === undefined ||
+      (Array.isArray(list.codexProjects) &&
+        list.codexProjects.every((project) => Boolean(normalizeCodexProject(project))))) &&
+    (list.codexRuns === undefined ||
+      (Array.isArray(list.codexRuns) &&
+        list.codexRuns.every((run) => Boolean(normalizeCodexRunRecord(run)))))
   );
 }
 
@@ -461,6 +498,7 @@ function isValidSnapshotTodo(value: unknown): value is SyncServerSnapshot["lists
     typeof todo.id === "string" &&
     (todo.priority === "P0" || todo.priority === "P1" || todo.priority === "P2") &&
     typeof todo.text === "string" &&
-    typeof todo.completed === "boolean"
+    typeof todo.completed === "boolean" &&
+    (todo.codex === undefined || Boolean(normalizeCodexTaskWorkflow(todo.codex)))
   );
 }

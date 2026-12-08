@@ -10,9 +10,13 @@ import {
   parseMarkdown,
   reorderTodoInFile,
   readTodoFile,
+  readCodexProjects,
+  readCodexRuns,
   readTodoReviews,
   saveTodoReviewToFile,
+  saveCodexProjectToFile,
   setTodoCompletedInFile,
+  transitionCodexTaskInFile,
   updateTodoTextInFile
 } from "./markdownTodo";
 
@@ -595,6 +599,51 @@ describe("markdownTodo", () => {
     await expect(moveTodoInFile(filePath, parent.id, "P1", targetChild.id)).rejects.toThrow(
       "目标位置不支持这次移动"
     );
+  });
+
+  it("saves Codex workflow metadata without rewriting user Markdown", async () => {
+    const filePath = await createTempTodoFile(
+      "# P0\n- [ ] Implement workflow\n" +
+        "  keep this continuation\n" +
+        "  <!-- custom-note: keep-me -->\n" +
+        '<!-- todo-meta: {"createdAt":"2026-08-08T08:00:00.000Z"} -->\n\n' +
+        "# Notes\nUser-authored project notes stay here.\n"
+    );
+    const [todo] = parseMarkdown(await readFile(filePath, "utf8"));
+    if (!todo) throw new Error("Expected Codex test todo");
+
+    await saveCodexProjectToFile(filePath, {
+      id: "project-1",
+      name: "Markdown TodoList",
+      repository: "AXing567/MarkdownTodoList",
+      createdAt: "2026-08-08T08:01:00.000Z",
+      updatedAt: "2026-08-08T08:01:00.000Z"
+    });
+    await transitionCodexTaskInFile(filePath, todo.id, {
+      action: "delegate",
+      idempotencyKey: "delegate-file-1",
+      expectedRevision: 0,
+      at: "2026-08-08T08:02:00.000Z",
+      taskId: "task-1",
+      projectId: "project-1",
+      acceptanceCriteria: ["Tests pass"]
+    });
+
+    const content = await readFile(filePath, "utf8");
+    expect(content).toContain("  keep this continuation");
+    expect(content).toContain("  <!-- custom-note: keep-me -->");
+    expect(content).toContain("# Notes\nUser-authored project notes stay here.");
+    expect(await readCodexProjects(filePath)).toEqual([
+      expect.objectContaining({ id: "project-1", name: "Markdown TodoList" })
+    ]);
+    expect((await readTodoFile(filePath))[0]?.codex).toEqual(
+      expect.objectContaining({
+        taskId: "task-1",
+        revision: 1,
+        lastTransitionId: "delegate-file-1"
+      })
+    );
+    expect(await readCodexRuns(filePath)).toEqual([]);
   });
 });
 

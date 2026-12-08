@@ -20,3 +20,8 @@ android/keystore.properties
 data/todolist-registry.json
 data/todolists/*.md
 data/*sync-server*.json
+.codex/todo-runs/
+.plugin-build/
+plugins/markdown-todolist/assets/icon.png
+plugins/markdown-todolist/mcp/server.mjs
+plugins/markdown-todolist/ui/dashboard.html

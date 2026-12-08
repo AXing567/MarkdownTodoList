@@ -1,10 +1,17 @@
 import {
   PRIORITIES,
+  type CodexProject,
+  type CodexRunRecord,
   type Priority,
   type TodoDateMetadata,
   type TodoItem,
   type TodoReviewRecord
 } from "./todoTypes";
+import {
+  normalizeCodexProject,
+  normalizeCodexRunRecord,
+  normalizeCodexTaskWorkflow
+} from "./codexWorkflow";
 import { normalizeTodoRecurrence, normalizeTodoRecurrenceSeries } from "./recurrence";
 import { normalizeTodoReminder, normalizeTodoTime } from "./reminder";
 
@@ -20,6 +27,8 @@ export type ParsedMarkdown = {
   lines: ParsedLine[];
   todos: TodoItem[];
   reviews: TodoReviewRecord[];
+  codexProjects: CodexProject[];
+  codexRuns: CodexRunRecord[];
 };
 
 type TodoStackEntry = {
@@ -33,6 +42,8 @@ const todoPattern = /^(\s*)-\s+\[([ xX])]\s+(.*)$/;
 const continuationPattern = /^(\s+)(.*)$/;
 const metadataPattern = /^(\s*)<!--\s*todo-meta:\s*(\{.*\})\s*-->\s*$/;
 const reviewMetadataPattern = /^<!--\s*todo-review:\s*(\{.*\})\s*-->\s*$/;
+const codexProjectMetadataPattern = /^<!--\s*codex-project:\s*(\{.*\})\s*-->\s*$/;
+const codexRunMetadataPattern = /^<!--\s*codex-run:\s*(\{.*\})\s*-->\s*$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const dateTimePattern = /^\d{4}-\d{2}-\d{2}T.+$/;
 
@@ -44,7 +55,12 @@ export function parseMarkdown(content: string): TodoItem[] {
   return parseMarkdownWithLines(content).todos;
 }
 
-export function renderMarkdown(todos: TodoItem[], reviews: TodoReviewRecord[] = []): string {
+export function renderMarkdown(
+  todos: TodoItem[],
+  reviews: TodoReviewRecord[] = [],
+  codexProjects: CodexProject[] = [],
+  codexRuns: CodexRunRecord[] = []
+): string {
   const lines: string[] = [];
   for (const priority of PRIORITIES) {
     lines.push(`# ${priority}`);
@@ -89,6 +105,22 @@ export function renderMarkdown(todos: TodoItem[], reviews: TodoReviewRecord[] = 
     lines.push("");
   }
 
+  if (codexProjects.length > 0) {
+    lines.push("# Codex Projects");
+    for (const project of codexProjects) {
+      lines.push(createCodexProjectMetadataLine(project));
+    }
+    lines.push("");
+  }
+
+  if (codexRuns.length > 0) {
+    lines.push("# Codex Runs");
+    for (const run of codexRuns) {
+      lines.push(createCodexRunMetadataLine(run));
+    }
+    lines.push("");
+  }
+
   return normalizeTrailingNewline(lines.join("\n"));
 }
 
@@ -98,6 +130,22 @@ export function parseTodoReviews(content: string): TodoReviewRecord[] {
     .split("\n")
     .map(parseTodoReviewMetadataLine)
     .filter((review): review is TodoReviewRecord => review !== null);
+}
+
+export function parseCodexProjects(content: string): CodexProject[] {
+  return content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map(parseCodexProjectMetadataLine)
+    .filter((project): project is CodexProject => project !== null);
+}
+
+export function parseCodexRuns(content: string): CodexRunRecord[] {
+  return content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map(parseCodexRunMetadataLine)
+    .filter((run): run is CodexRunRecord => run !== null);
 }
 
 export function normalizeTodoText(text: string): string {
@@ -139,6 +187,8 @@ export function parseMarkdownWithLines(content: string): ParsedMarkdown {
   const lines: ParsedLine[] = [];
   const todos: TodoItem[] = [];
   const reviews: TodoReviewRecord[] = [];
+  const codexProjects: CodexProject[] = [];
+  const codexRuns: CodexRunRecord[] = [];
   const todoStack: TodoStackEntry[] = [];
   const occurrenceByStableKey = new Map<string, number>();
   let currentPriority: Priority | null = null;
@@ -163,6 +213,20 @@ export function parseMarkdownWithLines(content: string): ParsedMarkdown {
     const review = parseTodoReviewMetadataLine(raw);
     if (review) {
       reviews.push(review);
+      lines.push({ raw, priority: null, todoId: null, todoLinePart: null, indent: "" });
+      continue;
+    }
+
+    const codexProject = parseCodexProjectMetadataLine(raw);
+    if (codexProject) {
+      codexProjects.push(codexProject);
+      lines.push({ raw, priority: null, todoId: null, todoLinePart: null, indent: "" });
+      continue;
+    }
+
+    const codexRun = parseCodexRunMetadataLine(raw);
+    if (codexRun) {
+      codexRuns.push(codexRun);
       lines.push({ raw, priority: null, todoId: null, todoLinePart: null, indent: "" });
       continue;
     }
@@ -245,7 +309,7 @@ export function parseMarkdownWithLines(content: string): ParsedMarkdown {
     lines.push({ raw, priority: currentPriority, todoId: null, todoLinePart: null, indent: "" });
   }
 
-  return { lines, todos, reviews };
+  return { lines, todos, reviews, codexProjects, codexRuns };
 }
 
 export function normalizeTrailingNewline(content: string): string {
@@ -300,7 +364,8 @@ export function hasTodoDateMetadata(metadata: TodoDateMetadata): boolean {
       metadata.recurrence ||
       metadata.recurrenceSeries ||
       metadata.recurrenceKey ||
-      metadata.reminder
+      metadata.reminder ||
+      metadata.codex
   );
 }
 
@@ -313,6 +378,38 @@ export function parseTodoReviewMetadataLine(raw: string): TodoReviewRecord | nul
   if (!match?.[1]) return null;
   try {
     return normalizeTodoReviewRecord(JSON.parse(match[1]) as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export function createCodexProjectMetadataLine(project: CodexProject): string {
+  const normalized = normalizeCodexProject(project);
+  if (!normalized) throw new Error("INVALID_CODEX_PROJECT");
+  return `<!-- codex-project: ${JSON.stringify(normalized)} -->`;
+}
+
+export function parseCodexProjectMetadataLine(raw: string): CodexProject | null {
+  const match = raw.match(codexProjectMetadataPattern);
+  if (!match?.[1]) return null;
+  try {
+    return normalizeCodexProject(JSON.parse(match[1]));
+  } catch {
+    return null;
+  }
+}
+
+export function createCodexRunMetadataLine(run: CodexRunRecord): string {
+  const normalized = normalizeCodexRunRecord(run);
+  if (!normalized) throw new Error("INVALID_CODEX_RUN");
+  return `<!-- codex-run: ${JSON.stringify(normalized)} -->`;
+}
+
+export function parseCodexRunMetadataLine(raw: string): CodexRunRecord | null {
+  const match = raw.match(codexRunMetadataPattern);
+  if (!match?.[1]) return null;
+  try {
+    return normalizeCodexRunRecord(JSON.parse(match[1]));
   } catch {
     return null;
   }
@@ -350,6 +447,8 @@ function normalizeTodoDateMetadata(metadata: Record<string, unknown>): TodoDateM
   if (recurrenceKey) normalized.recurrenceKey = recurrenceKey;
   const reminder = normalizeTodoReminder(metadata.reminder);
   if (reminder && dueDate) normalized.reminder = reminder;
+  const codex = normalizeCodexTaskWorkflow(metadata.codex);
+  if (codex) normalized.codex = codex;
   return normalized;
 }
 

@@ -1,0 +1,37 @@
+{
+  "name": "markdown-todolist",
+  "version": "0.1.0+codex.20260820035607",
+  "description": "Use the local Markdown TodoList client directly from Codex.",
+  "author": {
+    "name": "AXing567"
+  },
+  "license": "MIT",
+  "keywords": [
+    "todo",
+    "markdown",
+    "productivity",
+    "codex"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Markdown TodoList",
+    "shortDescription": "Manage local todos and Codex work from one place.",
+    "longDescription": "Open the local Markdown TodoList dashboard in Codex, manage nested and recurring todos, save reviews, inspect sync status, and run the device-local Codex verification workflow.",
+    "developerName": "AXing567",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Open my Markdown TodoList dashboard.",
+      "Show today's unfinished todos.",
+      "Run the next delegated Codex task."
+    ],
+    "brandColor": "#147F74",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}

@@ -6,10 +6,17 @@ import type {
   LocalMirrorWriteResult,
   SyncOperation,
   SyncServerSnapshot,
+  TodoItem,
+  TodoListDocument,
   WriteLocalMirrorFileRequest
 } from "../../shared/todoTypes";
 import { canonicalJson } from "../../shared/canonicalJson";
 import { normalizeRuleReviewRecords } from "../../shared/ruleReview";
+import {
+  normalizeCodexProject,
+  normalizeCodexRunRecord,
+  normalizeCodexTaskWorkflow
+} from "../../shared/codexWorkflow";
 
 export type LocalMirrorStorage = {
   readFiles: () => Promise<LocalMirrorFileSlots>;
@@ -40,6 +47,7 @@ type PendingMirrorState = {
 const supportedOperationTypes = new Set<SyncOperation["type"]>([
   "createList",
   "removeList",
+  "renameList",
   "addTodo",
   "toggleTodo",
   "updateTodo",
@@ -48,6 +56,8 @@ const supportedOperationTypes = new Set<SyncOperation["type"]>([
   "moveTodo",
   "saveReview",
   "saveRuleReview",
+  "saveCodexProject",
+  "transitionCodexTask",
   "importMarkdown"
 ]);
 const forbiddenCredentialKeys = new Set([
@@ -308,44 +318,88 @@ export function isValidSyncSnapshot(value: unknown): value is SyncServerSnapshot
 export function normalizeSyncSnapshot(value: unknown): SyncServerSnapshot | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Partial<SyncServerSnapshot>;
-  const valid = (
-    typeof candidate.version === "number" &&
-    Number.isInteger(candidate.version) &&
-    candidate.version >= 0 &&
-    Array.isArray(candidate.lists) &&
-    candidate.lists.every((list) =>
-      Boolean(
-        list &&
-          typeof list === "object" &&
-          typeof list.id === "string" &&
-          typeof list.name === "string" &&
-          typeof list.filePath === "string" &&
-          typeof list.version === "number" &&
-          Array.isArray(list.todos) &&
-          list.todos.every(
-            (todo) =>
-              todo &&
-              typeof todo.id === "string" &&
-              typeof todo.text === "string" &&
-              typeof todo.completed === "boolean" &&
-              (todo.priority === "P0" || todo.priority === "P1" || todo.priority === "P2")
-          )
-      )
-    )
-  );
-  if (!valid) return null;
+  if (
+    typeof candidate.version !== "number" ||
+    !Number.isInteger(candidate.version) ||
+    candidate.version < 0 ||
+    !Array.isArray(candidate.lists)
+  ) return null;
+  const lists = candidate.lists.map(normalizeMirrorList);
+  if (lists.some((list) => !list)) return null;
   const ruleReviews = normalizeRuleReviewRecords(candidate.ruleReviews);
   if (!ruleReviews) return null;
   return {
-    version: candidate.version as number,
-    lists: (candidate.lists as SyncServerSnapshot["lists"]).map((list) => ({
-      ...list,
-      todos: list.todos.map((todo) => ({ ...todo })),
-      ...(Array.isArray(list.reviews)
-        ? { reviews: list.reviews.map((review) => ({ ...review, kind: "ai" as const })) }
-        : {})
-    })),
+    version: candidate.version,
+    lists: lists as TodoListDocument[],
     ruleReviews
+  };
+}
+
+function normalizeMirrorList(value: unknown): TodoListDocument | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const list = value as Partial<TodoListDocument>;
+  if (
+    typeof list.id !== "string" ||
+    typeof list.name !== "string" ||
+    typeof list.filePath !== "string" ||
+    (list.storage !== "managed" && list.storage !== "external" && list.storage !== "remote") ||
+    typeof list.updatedAt !== "string" ||
+    typeof list.version !== "number" ||
+    !Array.isArray(list.todos) ||
+    (list.reviews !== undefined && !Array.isArray(list.reviews))
+  ) return null;
+  const todos = list.todos.map(normalizeMirrorTodo);
+  if (todos.some((todo) => !todo)) return null;
+  if (
+    !Array.isArray(list.codexProjects ?? []) ||
+    !Array.isArray(list.codexRuns ?? [])
+  ) return null;
+  const projects = (list.codexProjects ?? []).map(normalizeCodexProject);
+  const runs = (list.codexRuns ?? []).map(normalizeCodexRunRecord);
+  if (
+    projects.some((project) => !project) ||
+    runs.some((run) => !run)
+  ) return null;
+  return {
+    ...list,
+    id: list.id,
+    name: list.name,
+    filePath: list.filePath,
+    storage: list.storage,
+    updatedAt: list.updatedAt,
+    version: list.version,
+    todos: todos as TodoItem[],
+    ...(list.reviews
+      ? { reviews: list.reviews.map((review) => ({ ...review, kind: "ai" as const })) }
+      : {}),
+    ...(list.codexProjects
+      ? {
+          codexProjects: projects as NonNullable<TodoListDocument["codexProjects"]>
+        }
+      : {}),
+    ...(list.codexRuns
+      ? { codexRuns: runs as NonNullable<TodoListDocument["codexRuns"]> }
+      : {})
+  };
+}
+
+function normalizeMirrorTodo(value: unknown): TodoItem | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const todo = value as Partial<TodoItem>;
+  if (
+    typeof todo.id !== "string" ||
+    typeof todo.text !== "string" ||
+    typeof todo.completed !== "boolean" ||
+    (todo.priority !== "P0" && todo.priority !== "P1" && todo.priority !== "P2")
+  ) return null;
+  const codex = todo.codex === undefined ? undefined : normalizeCodexTaskWorkflow(todo.codex);
+  if (todo.codex !== undefined && !codex) return null;
+  return codex ? { ...todo, id: todo.id, text: todo.text, completed: todo.completed, priority: todo.priority, codex } : {
+    ...todo,
+    id: todo.id,
+    text: todo.text,
+    completed: todo.completed,
+    priority: todo.priority
   };
 }
 

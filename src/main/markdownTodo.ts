@@ -3,6 +3,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import {
   createEmptyMarkdown,
+  createCodexProjectMetadataLine,
+  createCodexRunMetadataLine,
   createTodoMetadataLine,
   createTodoMarkdownLines,
   createTodoReviewMetadataLine,
@@ -11,6 +13,10 @@ import {
   normalizeTrailingNewline,
   parseMarkdown,
   parseMarkdownWithLines,
+  parseCodexProjects,
+  parseCodexProjectMetadataLine,
+  parseCodexRuns,
+  parseCodexRunMetadataLine,
   parseTodoReviewMetadataLine,
   parseTodoReviews,
   type ParsedLine
@@ -25,6 +31,9 @@ import {
 import { normalizeTodoTime } from "../shared/reminder";
 import {
   PRIORITIES,
+  type CodexProject,
+  type CodexRunRecord,
+  type CodexTaskTransition,
   type Priority,
   type TodoDateMetadata,
   type TodoItem,
@@ -33,6 +42,11 @@ import {
   type TodoRecurrenceSeries,
   type TodoReviewRecord
 } from "../shared/todoTypes";
+import {
+  applyCodexTaskTransition,
+  CodexWorkflowError,
+  normalizeCodexProject
+} from "../shared/codexWorkflow";
 import { AppError } from "./errors";
 
 const anyHeadingPattern = /^#{1,6}\s+/;
@@ -50,6 +64,14 @@ export async function readTodoFile(filePath: string): Promise<TodoItem[]> {
 
 export async function readTodoReviews(filePath: string): Promise<TodoReviewRecord[]> {
   return parseTodoReviews(await readFile(filePath, "utf8"));
+}
+
+export async function readCodexProjects(filePath: string): Promise<CodexProject[]> {
+  return parseCodexProjects(await readFile(filePath, "utf8"));
+}
+
+export async function readCodexRuns(filePath: string): Promise<CodexRunRecord[]> {
+  return parseCodexRuns(await readFile(filePath, "utf8"));
 }
 
 export async function saveTodoReviewToFile(
@@ -75,6 +97,81 @@ export async function saveTodoReviewToFile(
   );
   await writeFile(filePath, normalizeTrailingNewline(lines.join("\n")), "utf8");
   return reviews;
+}
+
+export async function saveCodexProjectToFile(
+  filePath: string,
+  projectValue: CodexProject
+): Promise<CodexProject[]> {
+  const project = normalizeCodexProject(projectValue);
+  if (!project) {
+    throw new AppError("INVALID_CODEX_PROJECT", "Codex 项目信息无效。");
+  }
+  const content = await readFile(filePath, "utf8");
+  const projects = [
+    project,
+    ...parseCodexProjects(content).filter((item) => item.id !== project.id)
+  ];
+  const nextContent = replaceStandaloneMetadataSection(
+    content,
+    "# Codex Projects",
+    (line) => Boolean(parseCodexProjectMetadataLine(line)),
+    projects.map(createCodexProjectMetadataLine)
+  );
+  await writeFile(filePath, nextContent, "utf8");
+  return projects;
+}
+
+export async function transitionCodexTaskInFile(
+  filePath: string,
+  todoId: string,
+  transition: CodexTaskTransition
+): Promise<void> {
+  const content = await readFile(filePath, "utf8");
+  const parsed = parseMarkdownWithLines(content);
+  const todo = requireTodo(parsed.todos, todoId);
+  try {
+    const result = applyCodexTaskTransition(
+      todo,
+      parsed.codexProjects,
+      parsed.codexRuns,
+      transition
+    );
+    let nextContent = replaceTodoStatePreservingContent(
+      parsed.lines,
+      todo,
+      result.todo
+    );
+    if (result.todo.completed && !todo.completed && result.todo.completedAt) {
+      const nextMetadata = createNextRecurringMetadata(todo, result.todo.completedAt);
+      if (
+        nextMetadata?.recurrenceKey &&
+        !parseMarkdown(nextContent).some(
+          (item) => item.recurrenceKey === nextMetadata.recurrenceKey
+        )
+      ) {
+        nextContent = insertTodo(
+          nextContent,
+          todo.priority,
+          todo.text,
+          nextMetadata,
+          todo.parentId
+        );
+      }
+    }
+    nextContent = replaceStandaloneMetadataSection(
+      nextContent,
+      "# Codex Runs",
+      (line) => Boolean(parseCodexRunMetadataLine(line)),
+      result.runs.map(createCodexRunMetadataLine)
+    );
+    await writeFile(filePath, reconcileScheduledContent(nextContent), "utf8");
+  } catch (error) {
+    if (error instanceof CodexWorkflowError) {
+      throw new AppError(error.code, error.message);
+    }
+    throw error;
+  }
 }
 
 export async function ensureTodoFile(filePath: string): Promise<void> {
@@ -398,6 +495,74 @@ export async function moveTodoInFile(
   const nextContent = normalizeTrailingNewline(nextLines.join("\n"));
   await writeFile(filePath, nextContent, "utf8");
   return parseMarkdown(nextContent);
+}
+
+function replaceTodoStatePreservingContent(
+  lines: ParsedLine[],
+  previousTodo: TodoItem,
+  nextTodo: TodoItem
+): string {
+  const metadataLine = createTodoMetadataLine(getTodoDateMetadata(nextTodo));
+  if (!metadataLine) {
+    throw new AppError("INVALID_CODEX_WORKFLOW", "Codex 待办状态无法保存。");
+  }
+  const nextLines: string[] = [];
+  let foundTask = false;
+  let replacedMetadata = false;
+  let lastTodoLineIndex = -1;
+
+  for (const line of lines) {
+    if (line.todoId !== previousTodo.id) {
+      nextLines.push(line.raw);
+      continue;
+    }
+    lastTodoLineIndex = nextLines.length;
+    if (line.todoLinePart === "task") {
+      foundTask = true;
+      const marker = nextTodo.completed ? "x" : " ";
+      nextLines.push(line.raw.replace(/^(\s*-\s+\[)[ xX](\])/, `$1${marker}$2`));
+      continue;
+    }
+    if (line.todoLinePart === "metadata") {
+      if (!replacedMetadata) {
+        nextLines.push(`${line.indent}${metadataLine}`);
+        replacedMetadata = true;
+      }
+      continue;
+    }
+    nextLines.push(line.raw);
+  }
+
+  if (!foundTask) {
+    throw new AppError("TODO_NOT_FOUND", "没有找到对应的待办事项。");
+  }
+  if (!replacedMetadata) {
+    const taskLine = lines.find(
+      (line) => line.todoId === previousTodo.id && line.todoLinePart === "task"
+    );
+    nextLines.splice(lastTodoLineIndex + 1, 0, `${taskLine?.indent ?? ""}${metadataLine}`);
+  }
+  return normalizeTrailingNewline(nextLines.join("\n"));
+}
+
+function replaceStandaloneMetadataSection(
+  content: string,
+  heading: string,
+  isMetadataLine: (line: string) => boolean,
+  metadataLines: string[]
+): string {
+  const lines = content
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => !isMetadataLine(line));
+  let headingIndex = lines.findIndex((line) => line.trim() === heading);
+  if (headingIndex < 0) {
+    while (lines.length > 0 && (lines.at(-1) ?? "").trim() === "") lines.pop();
+    lines.push("", heading);
+    headingIndex = lines.length - 1;
+  }
+  lines.splice(headingIndex + 1, 0, ...metadataLines);
+  return normalizeTrailingNewline(lines.join("\n"));
 }
 
 function replaceTodoBlock(
