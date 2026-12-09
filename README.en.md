@@ -22,7 +22,7 @@ Markdown TodoList can use local Markdown files as its source of truth, or connec
 
 Download the latest version from [GitHub Releases](https://github.com/AXing567/MarkdownTodoList/releases/latest).
 
-Current stable release: **v0.8.6**.
+Current stable release: **v0.9.0**.
 
 | Platform | File | Usage |
 | --- | --- | --- |
@@ -32,7 +32,9 @@ Current stable release: **v0.8.6**.
 
 > The `v0.8.3` Windows portable executable remains unsigned and Android remains a debug APK. Starting with `v0.8.4`, the project supports a free local signing workflow: Windows uses a current-user-trusted self-signed certificate and Android uses a permanent release keystore. A Windows self-signed certificate does not gain public SmartScreen reputation, and a GitHub-sideloaded APK may still require unknown-source permission.
 
-> **v0.8.6 update:** Recurring todos no longer require a manually selected full date. Daily rules derive the next deadline from the current time, weekly rules accept one or more weekdays, and monthly rules accept a day of month. Days 29/30/31 clamp to the current month's last day and recover in later months. Deadline time is independent from the system-notification toggle, and unfinished recurring todos continue to remind without creating duplicate rows. This feature requires sync protocol 9, so self-hosted servers must be upgraded with the clients.
+> **v0.9.0 update:** Codex project collaboration is now available. Only todos from an explicitly bound and manually authorized project enter the local Codex queue. Each task runs in its own Git worktree on a `codex/todo-*` branch and stops at a reviewable state, with per-line diff comments and return feedback. Projects, queue, run records, code review and feedback stay on the Windows machine and never enter Markdown files, sync snapshots or server backups. The same release ships a personal Codex plugin for querying, creating, editing and completing todos from a conversation. This feature requires sync protocol 10, so self-hosted servers must be upgraded with the clients.
+
+> **v0.8.6 update:** Recurring todos no longer require a manually selected full date. Daily rules derive the next deadline from the current time, weekly rules accept one or more weekdays, and monthly rules accept a day of month. Days 29/30/31 clamp to the current month's last day and recover in later months. Deadline time is independent from the system-notification toggle, and unfinished recurring todos continue to remind without creating duplicate rows.
 
 ## Features
 
